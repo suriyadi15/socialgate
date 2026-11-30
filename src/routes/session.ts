@@ -25,7 +25,10 @@ const asTweetInput = (body: unknown): TweetInput => {
     if (b.sensitive !== undefined && typeof b.sensitive !== 'boolean') {
         throw badRequest('"sensitive" must be a boolean.');
     }
-    return { text, replyTo: optionalString('replyTo'), quoteUrl: optionalString('quoteUrl'), sensitive: b.sensitive as boolean | undefined, media: media as TweetInput['media'] };
+    if (b.warmup !== undefined && typeof b.warmup !== 'boolean') {
+        throw badRequest('"warmup" must be a boolean.');
+    }
+    return { text, replyTo: optionalString('replyTo'), quoteUrl: optionalString('quoteUrl'), sensitive: b.sensitive as boolean | undefined, media: media as TweetInput['media'], warmup: b.warmup as boolean | undefined };
 };
 
 /** Action routes per platform. `/session` is the same on every platform: is the credential still alive, and who is it. */

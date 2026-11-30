@@ -72,6 +72,8 @@ type Call = {
     timeout?: number;
     /** Skip the cached cookies and bootstrap again (used by the session check). */
     refreshCookies?: boolean;
+    /** The page the web app would be on when it makes this call. */
+    referer?: string;
 };
 
 /** A call to the web API as the logged-in account. A 404 that comes with a transaction id is retried once with fresh keys. */
@@ -85,6 +87,8 @@ const twitterCall = async (url: string, call: Call = {}, refreshTransactionId = 
         body: call.body,
         timeout: call.timeout,
         retries: 0,
+        // The web app's own XHR/fetch calls carry no navigation headers (accept: text/html, sec-fetch-user, ...)
+        mode: 'xhr',
         headers: {
             accept: '*/*',
             authorization: bearerToken,
@@ -92,10 +96,11 @@ const twitterCall = async (url: string, call: Call = {}, refreshTransactionId = 
             cookie: cookieString(cookies),
             // Reads look like the web app's own calls (same as the feed routes); writes also go to upload.x.com
             ...(method === 'POST' && { origin: 'https://x.com' }),
-            referer: 'https://x.com/',
+            referer: call.referer ?? 'https://x.com/home',
             'sec-fetch-dest': 'empty',
             'sec-fetch-mode': 'cors',
-            'sec-fetch-site': method === 'POST' ? 'same-site' : 'same-origin',
+            // x.com/i/api is the page's own origin; only the media host (upload.x.com) is a sibling site
+            'sec-fetch-site': new URL(url).hostname === 'x.com' ? 'same-origin' : 'same-site',
             'x-csrf-token': cookies.ct0,
             'x-twitter-active-user': 'yes',
             'x-twitter-auth-type': 'OAuth2Session',
@@ -161,10 +166,10 @@ export const mapGraphqlError = (errors: Array<{ code?: number; message?: string 
     }
 };
 
-const graphql = async (operation: 'CreateTweet' | 'DeleteTweet', variables: unknown, features: unknown) => {
+const graphql = async (operation: 'CreateTweet' | 'DeleteTweet', variables: unknown, features: unknown, referer?: string) => {
     const ids = await getQueryIds();
     const path = `/graphql/${ids[operation]}/${operation}`;
-    const response = await twitterCall(`${apiUrl}${path}`, { method: 'POST', json: { variables, features, queryId: ids[operation] }, transactionPath: `/i/api${path}` });
+    const response = await twitterCall(`${apiUrl}${path}`, { method: 'POST', json: { variables, features, queryId: ids[operation] }, transactionPath: `/i/api${path}`, referer });
     let data: any;
     try {
         data = await response.json();
@@ -269,7 +274,7 @@ const upload = async (command: Record<string, string>, extra?: { index: number; 
     return text ? JSON.parse(text) : {};
 };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 type Loaded = Awaited<ReturnType<typeof loadMedia>>;
 
@@ -301,7 +306,7 @@ const uploadMedia = async ({ bytes, type, category }: Loaded): Promise<string> =
 };
 
 // --- tweets ---
-export type TweetInput = { text: string; replyTo?: string; quoteUrl?: string; sensitive?: boolean; media?: MediaInput[] };
+export type TweetInput = { text: string; replyTo?: string; quoteUrl?: string; sensitive?: boolean; media?: MediaInput[]; /** false = do not open the target tweet first (tests); default true for replies. */ warmup?: boolean };
 
 /** Accepts a tweet id or a tweet URL. */
 export const tweetIdOf = (value: string): string => {
@@ -318,6 +323,7 @@ export const buildCreateTweetVariables = (input: TweetInput, mediaIds: string[] 
     media: { media_entities: mediaIds.map((media_id) => ({ media_id, tagged_users: [] })), possibly_sensitive: input.sensitive ?? false },
     semantic_annotation_ids: [],
     ...(input.replyTo && { reply: { in_reply_to_tweet_id: tweetIdOf(input.replyTo), exclude_reply_user_ids: [] } }),
+    disallowed_reply_options: null,
     ...(input.quoteUrl && { attachment_url: input.quoteUrl }),
 });
 
@@ -329,6 +335,40 @@ export const checkMedia = (categories: Category[]) => {
     if (categories.length > 1 && categories.some((c) => c !== 'tweet_image')) {
         throw badRequest('A GIF or a video cannot be combined with other media.');
     }
+};
+
+/** Pause between opening the target tweet and sending the reply, in ms. A person reads before answering. */
+export const replyWarmupMs = [2000, 6000] as const;
+export const pickWarmupMs = (rng: () => number = Math.random) => Math.round(replyWarmupMs[0] + rng() * (replyWarmupMs[1] - replyWarmupMs[0]));
+
+/** True when a TweetDetail answer lists the focal tweet (a missing one means deleted or not visible to this account). */
+export const showsTweet = (data: any, id: string): boolean => {
+    const instructions = data?.data?.threaded_conversation_with_injections_v2?.instructions;
+    if (!Array.isArray(instructions)) {
+        return true; // unknown shape: do not block the reply on a guess
+    }
+    const entries = instructions.flatMap((i: any) => i?.entries ?? []);
+    return entries.some((e: any) => e?.entryId === `tweet-${id}`);
+};
+
+/**
+ * Opens the tweet a reply goes to, as the web app does before its composer is used (read only, same call as /tweet/:id/status/:status).
+ * It also catches a target that is gone before anything is posted. A read that fails for another reason does not block the reply.
+ */
+export const warmReply = async (replyTo: string, sleepFn: (ms: number) => Promise<void> = sleep, rng?: () => number) => {
+    const id = tweetIdOf(replyTo);
+    try {
+        const data = await twitterGet('TweetDetail', { focalTweetId: id, with_rux_injections: false, includePromotedContent: true, withCommunity: true, withQuickPromoteEligibilityTweetFields: true, withBirdwatchNotes: true, withVoice: true, withV2Timeline: true });
+        if (!showsTweet(data, id)) {
+            throw badRequest(`The tweet ${id} is not visible to this account (deleted, protected or blocked).`);
+        }
+    } catch (error) {
+        if (error instanceof HttpError && (error.status === 400 || error.status === 429 || error.status === 503)) {
+            throw error;
+        }
+        // any other failure of the read: carry on
+    }
+    await sleepFn(pickWarmupMs(rng));
 };
 
 export const postTweet = async (input: TweetInput) => {
@@ -345,6 +385,9 @@ export const postTweet = async (input: TweetInput) => {
     if (input.replyTo) {
         tweetIdOf(input.replyTo);
     }
+    if (input.replyTo && input.warmup !== false) {
+        await warmReply(input.replyTo);
+    }
     // Everything is downloaded and checked before the first byte is uploaded
     const loaded: Loaded[] = [];
     for (const media of input.media ?? []) {
@@ -358,7 +401,7 @@ export const postTweet = async (input: TweetInput) => {
         // eslint-disable-next-line no-await-in-loop
         mediaIds.push(await uploadMedia(media));
     }
-    const data = await graphql('CreateTweet', buildCreateTweetVariables(input, mediaIds), createTweetFeatures);
+    const data = await graphql('CreateTweet', buildCreateTweetVariables(input, mediaIds), createTweetFeatures, input.replyTo ? `https://x.com/i/status/${tweetIdOf(input.replyTo)}` : undefined);
     const result = data?.data?.create_tweet?.tweet_results?.result;
     const id: string | undefined = result?.rest_id ?? result?.tweet?.rest_id;
     if (!id) {

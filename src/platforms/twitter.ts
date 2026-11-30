@@ -1,4 +1,5 @@
 // Ported from RSSHub lib/routes/twitter/api/web-api/{api,utils,constants,gql-id-resolver,client-transaction-id}.ts and lib/routes/twitter/utils.ts
+import { parseHTML } from 'linkedom';
 import { ClientTransaction, fetchXDocument } from 'x-client-transaction-id';
 
 import { putCache, tryGet } from '../cache';
@@ -162,11 +163,21 @@ export const getQueryIds = () =>
 
 // --- client transaction id (x-client-transaction-id) ---
 type TransactionKeys = { keyBytes: number[]; animationKey: string };
+/** The app shell the keys come from, fetched through the account's proxy and user agent instead of the server's own address. */
+const fetchAppShell = async () => {
+    const response = await request('https://x.com');
+    const html = response.ok ? await response.text() : '';
+    // X sometimes serves a slim shell without the runtime chunk list the keys need: then use the library's own fetch
+    if (!html.includes('ondemand.s')) {
+        return fetchXDocument();
+    }
+    return parseHTML(html).document as unknown as Document;
+};
 const getTransactionKeys = (refresh: boolean) =>
     tryGet<TransactionKeys>(
         'twitter:transaction-keys',
         async () => {
-            const ct = (await ClientTransaction.create(await fetchXDocument())) as unknown as { keys: TransactionKeys };
+            const ct = (await ClientTransaction.create(await fetchAppShell())) as unknown as { keys: TransactionKeys };
             return ct.keys;
         },
         refresh ? 0 : 3600
@@ -258,6 +269,7 @@ const twitterFetch = async (url: string, transactionPath: string | undefined, re
     const cookies = await getCookies();
     const transactionId = transactionPath ? await getTransactionId('GET', transactionPath, refreshTransactionId) : undefined;
     const response = await request(url, {
+        mode: 'xhr',
         headers: {
             accept: '*/*',
             authorization: bearerToken,
@@ -266,7 +278,7 @@ const twitterFetch = async (url: string, transactionPath: string | undefined, re
             cookie: Object.entries(cookies)
                 .map(([k, v]) => `${k}=${v}`)
                 .join('; '),
-            referer: 'https://x.com/',
+            referer: 'https://x.com/home',
             'sec-fetch-dest': 'empty',
             'sec-fetch-mode': 'cors',
             'sec-fetch-site': 'same-origin',

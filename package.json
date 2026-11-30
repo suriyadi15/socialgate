@@ -13,6 +13,7 @@
     "dependencies": {
         "cheerio": "^1.2.0",
         "hono": "^4.13.20",
+        "linkedom": "0.18.15",
         "tough-cookie": "^6.1.0",
         "x-client-transaction-id": "^0.3.3",
         "youtubei.js": "^18.3.0"

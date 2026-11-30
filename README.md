@@ -191,6 +191,7 @@ CONTENT_TTL=3600     # seconds details (user ids, tokens, ...) are cached
 | `FACEBOOK_COOKIE`    | `c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1; datr=AbCdEfGhIjKl`               |
 | `TWITTER_CONSUMER_KEY` / `TWITTER_CONSUMER_SECRET` | API key and secret of a developer app (`/twitter/trends` only)                                      |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | OAuth client of a Google Cloud project with the YouTube Data API enabled, and a refresh token of the account for the scope `https://www.googleapis.com/auth/youtube.readonly` (`/youtube/subscriptions` only) |
+| `TWITTER_USER_AGENT` | `Mozilla/5.0 (Macintosh; ...) Chrome/142.0.0.0 Safari/537.36` (the user agent of the browser the cookies came from; `sec-ch-ua*` headers are derived from it, Firefox/Safari send none) |
 | `PROXY_URI`          | `socks5h://user:pass@127.0.0.1:1080` or `http://user:pass@proxy.example.com:8080`                   |
 
 Example request per credential:
@@ -246,3 +247,14 @@ While the version is 0.x, minor bumps may change routes or response shapes.
 ## License
 
 AGPL-3.0, see `LICENSE`. The scraping logic is derived from [RSSHub](https://github.com/DIYgod/RSSHub) (AGPL-3.0), see `UPSTREAM.md` for the mapping.
+
+## Replies and bot detection
+
+X hides replies that look automated ("probable spam") without refusing them. To avoid the signals the gateway itself can cause:
+
+- Calls to `x.com/i/api` are sent like the web app's own XHR (no `accept: text/html`, `sec-fetch-user`, `upgrade-insecure-requests`); `sec-fetch-site` is `same-origin` there and `same-site` only for `upload.x.com`.
+- `TWITTER_USER_AGENT` (per request) replaces the built-in user agent for x.com calls, and the client hints follow it. Without it a fixed Chrome UA is used.
+- The `x-client-transaction-id` keys are fetched through the same proxy and user agent as the account.
+- `POST /twitter/tweet` with `replyTo` first opens the target tweet (`TweetDetail`, read only), checks it is visible to the account (`400` if not, nothing is posted), waits 2-6 s, then posts with the target as referer. Send `"warmup": false` to skip this (tests).
+
+What it cannot fix: account age, phone verification, followers and the content itself weigh more than any header.

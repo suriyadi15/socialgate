@@ -17,7 +17,29 @@ const browserHeaders: Record<string, string> = {
     'upgrade-insecure-requests': '1',
 };
 
+/**
+ * Client hints that agree with the user agent: a Chromium UA gets its own major version and platform, anything else
+ * (Firefox, Safari) sends none, as those browsers do. A fixed `sec-ch-ua` next to a different UA is a bot tell.
+ */
+export const clientHints = (ua: string): Record<string, string> => {
+    const major = ua.match(/\b(?:Chrome|Chromium)\/(\d+)/)?.[1];
+    if (!major || /Firefox\//.test(ua)) {
+        return {};
+    }
+    const brand = /\bEdg\//.test(ua) ? `"Microsoft Edge";v="${major}"` : `"Google Chrome";v="${major}"`;
+    const mobile = /Mobile|Android|iPhone/.test(ua);
+    const platform = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Unknown';
+    return { 'sec-ch-ua': `"Not;A=Brand";v="99", ${brand}, "Chromium";v="${major}"`, 'sec-ch-ua-mobile': mobile ? '?1' : '?0', 'sec-ch-ua-platform': `"${platform}"` };
+};
+
+const isXHost = (url: string) => {
+    const host = new URL(url).hostname;
+    return host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com');
+};
+
 export type FetchOptions = {
+    /** `xhr` = the calls of the web app itself (no navigation headers); the default `navigate` looks like opening a page. */
+    mode?: 'navigate' | 'xhr';
     method?: string;
     headers?: Record<string, string>;
     body?: string | URLSearchParams | FormData | Uint8Array;
@@ -32,7 +54,15 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Sends a request through the proxy of the running request (PROXY_URI), retrying network errors and 5xx. */
 export const request = async (url: string, options: FetchOptions = {}): Promise<Response> => {
-    const headers: Record<string, string> = { 'user-agent': defaultUa, ...browserHeaders, ...options.headers };
+    // The account brings its own user agent (the browser its cookies came from); the hints must agree with it
+    const ua = (isXHost(url) && getEnv('TWITTER_USER_AGENT')) || defaultUa;
+    const base = options.mode === 'xhr' ? { 'accept-language': browserHeaders['accept-language'], ...clientHints(ua) } : { ...browserHeaders, ...clientHints(ua) };
+    if (ua !== defaultUa && options.mode !== 'xhr' && Object.keys(clientHints(ua)).length === 0) {
+        for (const name of ['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform']) {
+            delete (base as Record<string, string>)[name];
+        }
+    }
+    const headers: Record<string, string> = { 'user-agent': ua, ...base, ...options.headers };
     let body = options.body;
     if (options.json !== undefined) {
         body = JSON.stringify(options.json);
