@@ -146,39 +146,126 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 
 Errors are `{"error":{"message":"..."}}`: 400 bad parameter or header, 401 wrong key, 404 not found, 429 platform rate limit, 502 platform failure, 503 credential missing/expired/blocked.
 
-## Write and session routes
+## Write API
 
-Not cached, never retried (a repeated write could publish twice). Errors are `{"error":{"message":"..."}}`: 400 bad input, 401 wrong key, 404 not found, 409 duplicate, 413 too large, 422 refused by the platform (looks automated), 429 rate limit, 502 platform failure, 503 credential missing/expired/locked.
+Posting, commenting, deleting and session checks. The machine-readable spec is [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.1); this section is the human version.
 
-| Route                       | Body                                              | Returns                              |
-| --------------------------- | ------------------------------------------------- | ------------------------------------ |
-| `GET /twitter/session`      | query `username` (recommended)                    | `{account: {id, username, name}}`    |
-| `GET /instagram/session`    |                                                   | `{account: {id}}`                    |
-| `GET /facebook/session`     |                                                   | `{account: {id}}`                    |
-| `GET /threads/session`      | `THREADS_COOKIE` (sessionid of the Instagram login) | `{account: {id}}`                  |
-| `GET /tiktok/session`       | `TIKTOK_COOKIE`                                   | `{account: {id, username}}`          |
-| `GET /twitter/me`           |                                                   | `{id, username, name}`               |
-| `POST /twitter/tweet`       | `{text, replyTo?, quoteUrl?, sensitive?, media?}` | `{id, url}`                          |
-| `DELETE /twitter/tweet/:id` |                                                   | `{id, deleted: true}`                |
-| `POST /threads/post`        | `{text, replyTo?}` (post URL or id; text only)    | `{id, url}`                          |
-| `DELETE /threads/post/:id`  |                                                   | `{id, deleted: true}`                |
-| `POST /instagram/post`      | `{text, media}`: one image (JPEG/PNG, aspect 4:5 to 1.91:1) = feed photo; one video (+ optional image cover) = reel. `{text, replyTo}` = comment | `{id, url}` |
-| `DELETE /instagram/post/:id` | `:id` = `<pk>_<userId>` deletes a post/reel; a numeric comment id needs `?media=<post URL or id>` | `{id, deleted: true}` |
-| `POST /facebook/post`       | `{text, media?, audience?}` = timeline post (up to 10 images or one video up to 5 MB); `audience` = `public` (default), `friends`, `only_me`. `{text, replyTo}` = comment | `{id, url}` |
-| `DELETE /facebook/post/:id` | `:id` = the id returned by the post call: a comment id (`Y29tbWVudDo…`) is deleted, a post id (`UzpfSTEw…`) is moved to the trash | `{id, deleted: true}` |
+### Conventions
 
-`/session` always asks the platform (no cache). For X pass `?username=<account>`: the check is a logged-in `UserByScreenName` read, the call X accepts reliably; without it the account id comes from the `twid` cookie, and a jar without `twid` only proves that X handed out a `ct0`.
-`/session` answers: 200 means the credential is alive, 503 that it is expired or locked, 429 that the account is limited.
-When the platform changed the cookies during a request (new `ct0`, a jar built from a bare `auth_token`, a refreshed Facebook cookie), the response carries `X-Gate-Session: {"TWITTER_COOKIE":"auth_token=...; ct0=..."}`, the same shape as `X-Gate-Config`. The caller stores it and sends it next time; the gateway itself keeps nothing.
-`replyTo` is a tweet id or URL, `quoteUrl` a tweet URL. `media` is up to 4 images, or one GIF or video, each `{"url": "https://..."}` or `{"data": "<base64>", "type": "image/png"}`. Limits: image 5 MB, GIF 15 MB, video 512 MB (the JSON body is capped at 32 MB, use `url` for large files).
+- **Auth and credentials** work as in [Request](#request): `Authorization: Bearer <ACCESS_KEY>` plus `X-Gate-Config` with the account's cookie (and optionally `PROXY_URI`). The credential of each platform is in [Credentials](#credentials-and-example-values).
+- **Never cached, never retried.** A repeated write could publish twice, so one request is one attempt. Retrying is the caller's decision; after a `502` or a timeout, check the account before sending again.
+- **Success** is `200` with JSON. Posting returns `{ "id": "...", "url": "..." }`, deleting returns `{ "id": "...", "deleted": true }`.
+- **Errors** are `{ "error": { "message": "..." } }`:
 
-> Not supported yet: Instagram carousels and stories, Facebook videos above 5 MB, GIFs, pages and groups. Reels were captured from the web app but only replayed in part (see `test/media.test.ts` for the pure parts); if Instagram refuses a reel without a cover, send an image after the video in `media`.
->
-> TikTok has no write route: its comment call needs request signatures (X-Bogus, msToken) made by the page's anti-bot SDK.
->
-> Writes for Threads, Instagram and Facebook use the GraphQL mutations of each web app (doc ids in `src/platforms/*-post.ts`); they change when a platform ships a new build, so re-capture them from the browser network tab when a call starts failing.
+  | Status | Meaning |
+  | --- | --- |
+  | 400 | Bad input (body, URL, media), or the target is not visible to the account |
+  | 401 | Wrong `ACCESS_KEY` |
+  | 404 | Target post not found |
+  | 409 | Duplicate content |
+  | 413 | Media too large |
+  | 422 | Refused by the platform (looks automated, restricted, not allowed) |
+  | 429 | Platform rate limit or daily limit |
+  | 502 | Platform failure or a changed web app (the call needs to be re-captured) |
+  | 503 | Credential missing, expired, blocked or locked |
 
-> Posting through the web session is against X's terms and can get an account locked (error codes 226 / 326). Use a test account first. Query ids change with X's web builds, when a call breaks compare with [TwitterInternalAPIDocument](https://github.com/fa0311/TwitterInternalAPIDocument).
+- **Renewed cookies** come back in the response header `X-Gate-Session` (same shape as `X-Gate-Config`). The caller stores them and sends them next time; the gateway keeps nothing.
+- **Session check**, `GET /<platform>/session`, always asks the platform: `200` alive, `503` expired or locked, `429` limited.
+
+| Platform | Post | Comment / reply | Delete | Session |
+| --- | --- | --- | --- | --- |
+| X | `POST /twitter/tweet` (text, media, quote) | same route with `replyTo` | `DELETE /twitter/tweet/:id` | `GET /twitter/session` |
+| Threads | `POST /threads/post` (text) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` |
+| Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` |
+| Instagram | `POST /instagram/post` (photo, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` |
+| TikTok | not supported | not supported | not supported | `GET /tiktok/session` |
+
+### Request bodies
+
+Threads, Facebook and Instagram share one body (JSON):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `text` | string | Post text or caption. Required unless the post has `media` (Facebook, Instagram) |
+| `replyTo` | string | Makes the call a comment on that post: a post URL, or the numeric post id. Without it the call creates a post |
+| `media` | array | Items of `{ "url": "https://…" }` or `{ "data": "<base64>", "type": "image/png" }` |
+| `audience` | `public` \| `friends` \| `only_me` | Facebook only, default `public` |
+
+X keeps its own body, see [X / Twitter](#x--twitter-1).
+
+`media` items are fetched through the request's proxy (`url`) or decoded (`data`). Size limits: image 5 MB, GIF 15 MB, video 512 MB; the JSON body is capped at 32 MB, so use `url` for large files.
+
+### Threads
+
+| | |
+| --- | --- |
+| Credential | `THREADS_COOKIE`: the `sessionid` of the Instagram login |
+| Post | `{ "text": "..." }`, at most 500 characters, text only |
+| Reply | `{ "text": "...", "replyTo": "https://www.threads.com/@user/post/<code>" }` (also `/t/<code>`, a bare code or the numeric id) |
+| Delete | `DELETE /threads/post/:id` with the numeric `id` from the post call |
+
+```bash
+curl -X POST http://localhost:3000/threads/post \
+  -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json' \
+  -H 'X-Gate-Config: {"THREADS_COOKIE":"sessionid=12345678%3AAbCdEf%3A5; ds_user_id=12345678"}' \
+  -d '{"text":"hello","replyTo":"https://www.threads.com/@user/post/DgXBiaUEnhC"}'
+# {"id":"4041706835807450520","url":"https://www.threads.com/@me/post/DgXBvQKkjWY"}
+```
+
+### Facebook
+
+| | |
+| --- | --- |
+| Credential | `FACEBOOK_COOKIE` with `c_user` and `xs` |
+| Text post | `{ "text": "...", "audience": "only_me" }` on the account's own timeline |
+| Photo post | `media`: 1 to 10 images (JPEG/PNG) |
+| Video post | `media`: exactly one video, at most 5 MB for now (single chunk). Images and video cannot be mixed; GIFs are not supported |
+| Comment | `{ "text": "...", "replyTo": "https://www.facebook.com/<page>/posts/<id>" }`. Accepted URL shapes: `/posts/<id>`, `/permalink/<id>`, `/videos/<id>`, `/reel/<id>`, `?story_fbid=<id>`, `?fbid=<id>`, or a bare id. Text up to 8000 characters |
+| Delete | `DELETE /facebook/post/:id`. A comment id (`Y29tbWVudDo…`) is deleted; a post id (`UzpfSTEw…`) is **moved to the trash** (Facebook keeps it 30 days) |
+
+The `id` returned by a post call is what the delete call takes: for a comment the base64 comment id, for a post the base64 story id. Video posts finish processing after the call returns (`publishing_flow` async), so a video may take a short while to show on the timeline.
+
+`audience` defaults to `public`. Use `only_me` while testing.
+
+```bash
+curl -X POST http://localhost:3000/facebook/post \
+  -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json' \
+  -H 'X-Gate-Config: {"FACEBOOK_COOKIE":"c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1"}' \
+  -d '{"text":"hello","media":[{"url":"https://example.com/a.jpg"}],"audience":"friends"}'
+# {"id":"UzpfSTEw…","url":"https://www.facebook.com/permalink.php?story_fbid=…&id=…"}
+```
+
+### Instagram
+
+| | |
+| --- | --- |
+| Credential | `INSTAGRAM_COOKIE` with `sessionid` (and `csrftoken` when present) |
+| Photo post | `media`: one JPEG or PNG whose width/height ratio is between 4:5 and 1.91:1. The gateway does not crop; a photo outside the range is answered `400` |
+| Reel | `media`: one MP4 (H.264) video, optionally followed by one image used as the cover. The gateway reads size and duration from the MP4 header |
+| Comment | `{ "text": "...", "replyTo": "https://www.instagram.com/p/<code>/" }` (also `/reel/`, `/tv/`, or the numeric media id). Up to 2200 characters |
+| Delete a post or reel | `DELETE /instagram/post/:id` with the media id `<pk>_<userId>` returned by the post call |
+| Delete a comment | `DELETE /instagram/post/:commentId?media=<post URL or media id>` |
+
+`text` is the caption (up to 2200 characters). Reels are processed asynchronously by Instagram: the gateway repeats the final `configure_to_clips` call until Instagram stops answering `202`, up to about 90 seconds; if it still has not finished it answers `502` and the reel may appear later, so check the profile before retrying.
+
+```bash
+curl -X POST http://localhost:3000/instagram/post \
+  -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json' \
+  -H 'X-Gate-Config: {"INSTAGRAM_COOKIE":"sessionid=12345678%3AAbCdEf%3A5; csrftoken=AbCdEfGh123"}' \
+  -d '{"text":"caption","media":[{"url":"https://example.com/a.jpg"}]}'
+# {"id":"4041738673258969615_1600807094","url":"https://www.instagram.com/p/DgXI-jGjzoP/"}
+```
+
+### X / Twitter
+
+| | |
+| --- | --- |
+| Credential | `TWITTER_AUTH_TOKEN`, or `TWITTER_COOKIE` with `auth_token` (and `TWITTER_USER_AGENT`, see below) |
+| Body | `{ "text", "replyTo"?, "quoteUrl"?, "sensitive"?, "media"?, "warmup"? }` |
+| `replyTo` / `quoteUrl` | A tweet id or URL |
+| `media` | Up to 4 images, or exactly one GIF or video |
+| Delete | `DELETE /twitter/tweet/:id` |
+| Other | `GET /twitter/me` returns `{ id, username, name }`; `GET /twitter/session?username=<account>` (recommended) checks with a logged-in `UserByScreenName` read, without `username` the id comes from the `twid` cookie |
 
 ```bash
 curl -X POST -H 'Authorization: Bearer change-me' \
@@ -186,6 +273,23 @@ curl -X POST -H 'Authorization: Bearer change-me' \
      -H 'Content-Type: application/json' -d '{"text":"hello"}' \
      http://localhost:3000/twitter/tweet
 ```
+
+Error codes of X are mapped to the statuses above (duplicate 409, suspended or locked 503, daily limit 429, looks automated 422). See [Replies and bot detection](#replies-and-bot-detection) for how replies are sent.
+
+> Posting through the web session is against X's terms and can get an account locked (error codes 226 / 326). Use a test account first. Query ids change with X's web builds, when a call breaks compare with [TwitterInternalAPIDocument](https://github.com/fa0311/TwitterInternalAPIDocument).
+
+### TikTok
+
+Only `GET /tiktok/session` (`TIKTOK_COOKIE`). There is no write route: the comment call needs request signatures (`X-Bogus`, `msToken`) produced by the page's anti-bot SDK, which the gateway cannot reproduce reliably.
+
+### How the writes work, and what can break
+
+Threads, Instagram and Facebook are written with the same calls the logged-in web app makes (GraphQL mutations and upload endpoints), using the account's own cookie. There is no official API behind them. Consequences:
+
+- The persisted query ids (`doc_id`) and some field names are fixed in `src/platforms/{threads,instagram,facebook}-post.ts`. They change when a platform ships a new web build. A call that starts answering `502` or `field_exception` usually needs its request re-captured from the Network tab of a logged-in browser and the constant updated.
+- Automation can get an account restricted or locked. Use a test account first, post at a human pace, and expect `422` and `503` to appear.
+- Not supported yet: Instagram carousels and stories, Facebook videos above 5 MB, GIFs on Facebook and Instagram, Facebook pages and groups, TikTok.
+- What is verified: Threads (post, reply, delete), Facebook (text, photo, comment, delete), Instagram (photo, comment, delete), each replayed live against a real account. The Facebook video and Instagram reel flows were captured from the web app but not replayed end to end; Instagram may refuse a reel without a cover, in which case send an image after the video.
 
 ## Credentials and example values
 
@@ -203,6 +307,8 @@ CONTENT_TTL=3600     # seconds details (user ids, tokens, ...) are cached
 | -------------------- | --------------------------------------------------------------------------------------------------- |
 | `TWITTER_AUTH_TOKEN` | `0a1b2c3d4e5f60718293a4b5c6d7e8f901234567` (only the value of the `auth_token` cookie from x.com)    |
 | `INSTAGRAM_COOKIE`   | `sessionid=12345678%3AAbCdEf%3A5; csrftoken=AbCdEfGh123; ds_user_id=12345678`                       |
+| `THREADS_COOKIE`     | `sessionid=12345678%3AAbCdEf%3A5; ds_user_id=12345678` (the Instagram login; used by session checks and writes, feeds are public) |
+| `TIKTOK_COOKIE`      | `sessionid=abcdef0123456789` (session check only)                                                   |
 | `FACEBOOK_COOKIE`    | `c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1; datr=AbCdEfGhIjKl`               |
 | `TWITTER_CONSUMER_KEY` / `TWITTER_CONSUMER_SECRET` | API key and secret of a developer app (`/twitter/trends` only)                                      |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | OAuth client of a Google Cloud project with the YouTube Data API enabled, and a refresh token of the account for the scope `https://www.googleapis.com/auth/youtube.readonly` (`/youtube/subscriptions` only) |
@@ -234,7 +340,7 @@ Notes:
 - Instagram and Facebook cookies are sent exactly like the browser `Cookie` header: `name=value` pairs separated by `; `. The easiest way to get them is to copy the header from the Network tab of DevTools.
 - Instagram needs `sessionid` (and `csrftoken` when present). Facebook needs `c_user` and `xs`.
 - Inside JSON, quotes within a value must be escaped. Leave `%3A` as it is.
-- Threads, TikTok and YouTube (except subscriptions) need no credentials, only `PROXY_URI` applies to them.
+- Feeds of Threads, TikTok and YouTube (except subscriptions) need no credentials, only `PROXY_URI` applies to them. Their session checks and the writes need the cookie.
 
 ## Develop
 

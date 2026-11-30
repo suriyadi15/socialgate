@@ -1,0 +1,327 @@
+openapi: 3.1.0
+info:
+  title: socialgate write API
+  version: 0.6.0
+  description: |
+    Posting, commenting, deleting and session checks for X, Threads, Facebook and Instagram, using the
+    logged-in web session (cookie) of an account. Feed routes (JSON Feed) are documented in the README.
+
+    Writes are never cached and never retried. Persisted query ids of the web apps change with each
+    platform build; a call that starts failing with 502 usually needs its request re-captured.
+servers:
+  - url: http://localhost:3000
+security:
+  - bearer: []
+paths:
+  /twitter/tweet:
+    post:
+      tags: [X]
+      summary: Post, reply to or quote a tweet
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TweetInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Posted' }
+        default: { $ref: '#/components/responses/Error' }
+  /twitter/tweet/{id}:
+    delete:
+      tags: [X]
+      summary: Delete a tweet
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: Tweet id or URL }
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        default: { $ref: '#/components/responses/Error' }
+  /twitter/me:
+    get:
+      tags: [X]
+      summary: Account of the credential
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      responses:
+        '200':
+          description: The logged-in account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { id: { type: string }, username: { type: string }, name: { type: string } }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/post:
+    post:
+      tags: [Threads]
+      summary: Post text, or reply to a post
+      description: Credential `THREADS_COOKIE` (the `sessionid` of the Instagram login). Text only, at most 500 characters.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ThreadsInput' }
+            example: { text: hello, replyTo: 'https://www.threads.com/@user/post/DgXBiaUEnhC' }
+      responses:
+        '200': { $ref: '#/components/responses/Posted' }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/post/{id}:
+    delete:
+      tags: [Threads]
+      summary: Delete a post or reply
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^\d+$' }, description: Numeric id returned by the post call }
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        default: { $ref: '#/components/responses/Error' }
+  /facebook/post:
+    post:
+      tags: [Facebook]
+      summary: Post to the timeline, or comment on a post
+      description: |
+        Credential `FACEBOOK_COOKIE` with `c_user` and `xs`.
+
+        Without `replyTo` the call creates a timeline post: text, 1 to 10 images, or one video (at most
+        5 MB for now). With `replyTo` it creates a comment. `audience` defaults to `public`.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FacebookInput' }
+            examples:
+              text: { value: { text: hello, audience: only_me } }
+              photo: { value: { text: caption, media: [{ url: 'https://example.com/a.jpg' }], audience: friends } }
+              comment: { value: { text: nice, replyTo: 'https://www.facebook.com/page/posts/pfbid02abc' } }
+      responses:
+        '200': { $ref: '#/components/responses/Posted' }
+        default: { $ref: '#/components/responses/Error' }
+  /facebook/post/{id}:
+    delete:
+      tags: [Facebook]
+      summary: Delete a comment, or move a post to the trash
+      description: A comment id (`Y29tbWVudDo…`) is deleted. A post id (`UzpfSTEw…`) is moved to the trash, which Facebook empties after 30 days.
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: The id returned by the post call }
+      responses:
+        '200':
+          description: Deleted or trashed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, deleted]
+                properties:
+                  id: { type: string }
+                  deleted: { type: boolean, const: true }
+                  trashed: { type: boolean, description: Present for posts that went to the trash }
+        default: { $ref: '#/components/responses/Error' }
+  /instagram/post:
+    post:
+      tags: [Instagram]
+      summary: Post a photo or reel, or comment on a post
+      description: |
+        Credential `INSTAGRAM_COOKIE` with `sessionid` (and `csrftoken` when present).
+
+        With `replyTo` the call creates a comment. Without it, `media` is required: one JPEG/PNG photo
+        whose width/height ratio is between 4:5 and 1.91:1 (not cropped by the gateway), or one MP4
+        (H.264) video optionally followed by one image used as its cover (reel). Reels are processed by
+        Instagram asynchronously; the gateway polls for about 90 seconds and then answers 502 if it is
+        still processing.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InstagramInput' }
+            examples:
+              photo: { value: { text: caption, media: [{ url: 'https://example.com/a.jpg' }] } }
+              reel: { value: { text: caption, media: [{ url: 'https://example.com/a.mp4' }, { url: 'https://example.com/cover.jpg' }] } }
+              comment: { value: { text: nice, replyTo: 'https://www.instagram.com/p/CVK9eZ2v-be/' } }
+      responses:
+        '200': { $ref: '#/components/responses/Posted' }
+        default: { $ref: '#/components/responses/Error' }
+  /instagram/post/{id}:
+    delete:
+      tags: [Instagram]
+      summary: Delete a post, a reel or a comment
+      description: |
+        `id` of the form `<pk>_<userId>` deletes a post or reel. A numeric comment id deletes a comment and
+        needs the `media` query parameter.
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: media, in: query, required: false, schema: { type: string }, description: Post URL or media id, required when deleting a comment }
+      responses:
+        '200': { $ref: '#/components/responses/Deleted' }
+        default: { $ref: '#/components/responses/Error' }
+  /twitter/session:
+    get:
+      tags: [Session]
+      summary: Is the X credential alive
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: username, in: query, required: false, schema: { type: string }, description: Recommended, makes the check a logged-in UserByScreenName read }
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/session:
+    get:
+      tags: [Session]
+      summary: Is the Threads credential alive
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        default: { $ref: '#/components/responses/Error' }
+  /facebook/session:
+    get:
+      tags: [Session]
+      summary: Is the Facebook credential alive
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        default: { $ref: '#/components/responses/Error' }
+  /instagram/session:
+    get:
+      tags: [Session]
+      summary: Is the Instagram credential alive
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        default: { $ref: '#/components/responses/Error' }
+  /tiktok/session:
+    get:
+      tags: [Session]
+      summary: Is the TikTok credential alive (TikTok has no write route)
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The `ACCESS_KEY` of the gateway (also accepted as the `key` query parameter)
+  parameters:
+    GateConfig:
+      name: X-Gate-Config
+      in: header
+      required: true
+      description: |
+        JSON object with the credential of the platform and optionally `PROXY_URI`
+        (`http`, `https`, `socks5`, `socks5h`), at most 8192 characters. Keys: `TWITTER_AUTH_TOKEN`,
+        `TWITTER_COOKIE`, `TWITTER_USER_AGENT`, `INSTAGRAM_COOKIE`, `FACEBOOK_COOKIE`, `THREADS_COOKIE`,
+        `TIKTOK_COOKIE`, `PROXY_URI`. The older names `X-Rssgate-Config` and `X-Postgate-Config` still work.
+      schema: { type: string }
+      example: '{"FACEBOOK_COOKIE":"c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1"}'
+  headers:
+    XGateSession:
+      description: Cookies the platform renewed during the request, same shape as `X-Gate-Config`. Store and send them next time.
+      schema: { type: string }
+  schemas:
+    Media:
+      type: object
+      description: Provide `url`, or `data` with `type`.
+      properties:
+        url: { type: string, format: uri }
+        data: { type: string, contentEncoding: base64 }
+        type: { type: string, examples: [image/png, video/mp4] }
+    TweetInput:
+      type: object
+      properties:
+        text: { type: string }
+        replyTo: { type: string, description: Tweet id or URL }
+        quoteUrl: { type: string }
+        sensitive: { type: boolean }
+        media:
+          type: array
+          description: Up to 4 images, or exactly one GIF or video
+          items: { $ref: '#/components/schemas/Media' }
+        warmup: { type: boolean, description: 'false skips opening the target tweet before a reply (tests)' }
+    ThreadsInput:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string, maxLength: 500 }
+        replyTo: { type: string, description: 'Post URL (`/@user/post/<code>` or `/t/<code>`), code, or numeric id' }
+    FacebookInput:
+      type: object
+      properties:
+        text: { type: string, maxLength: 63000 }
+        replyTo:
+          type: string
+          description: 'Makes the call a comment. URL shapes: /posts/<id>, /permalink/<id>, /videos/<id>, /reel/<id>, ?story_fbid=<id>, ?fbid=<id>, or a bare id'
+        media:
+          type: array
+          maxItems: 10
+          description: Up to 10 images, or exactly one video of at most 5 MB. Not for comments.
+          items: { $ref: '#/components/schemas/Media' }
+        audience: { type: string, enum: [public, friends, only_me], default: public }
+    InstagramInput:
+      type: object
+      properties:
+        text: { type: string, maxLength: 2200 }
+        replyTo: { type: string, description: 'Post or reel URL (`/p/`, `/reel/`, `/tv/`) or numeric media id; makes the call a comment' }
+        media:
+          type: array
+          maxItems: 2
+          description: One image (feed photo), or one video optionally followed by one image as cover (reel)
+          items: { $ref: '#/components/schemas/Media' }
+    Posted:
+      type: object
+      required: [id, url]
+      properties:
+        id: { type: string, description: Pass it to the matching DELETE route }
+        url: { type: string }
+    Deleted:
+      type: object
+      required: [id, deleted]
+      properties:
+        id: { type: string }
+        deleted: { type: boolean, const: true }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message]
+          properties: { message: { type: string } }
+  responses:
+    Posted:
+      description: Created
+      headers:
+        X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Posted' }
+    Deleted:
+      description: Deleted
+      headers:
+        X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Deleted' }
+    Session:
+      description: The credential is alive
+      headers:
+        X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              account:
+                type: object
+                properties: { id: { type: string }, username: { type: string }, name: { type: string } }
+    Error:
+      description: |
+        400 bad input or invisible target, 401 wrong access key, 404 target not found, 409 duplicate,
+        413 media too large, 422 refused by the platform (looks automated), 429 rate limit,
+        502 platform failure or changed web app, 503 credential missing, expired, blocked or locked.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
