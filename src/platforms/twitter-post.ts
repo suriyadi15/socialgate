@@ -213,7 +213,7 @@ export const chunks = (bytes: Uint8Array, size = chunkSize): Uint8Array[] => {
     return parts;
 };
 
-const loadMedia = async (media: MediaInput): Promise<{ bytes: Uint8Array; type: string; category: Category }> => {
+export const loadMedia = async (media: MediaInput): Promise<{ bytes: Uint8Array; type: string; category: Category }> => {
     let bytes: Uint8Array;
     let type: string;
     if (media.url) {

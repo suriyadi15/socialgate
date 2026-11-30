@@ -1,0 +1,298 @@
+// Komentar Instagram lewat mutation GraphQL web app (cookie sesi = INSTAGRAM_COOKIE).
+// Posting feed butuh media (rupload + configure): belum didukung, dijawab 400 yang jelas.
+import { randomUUID } from 'node:crypto';
+
+import { badRequest, HttpError } from '../errors';
+import { request } from '../http';
+import { imageSize } from './image-size';
+import { mp4Info } from './mp4-info';
+import { jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
+import { shortcodeToId } from './shortcode';
+import { loadMedia, type MediaInput } from './twitter-post';
+
+export const instagramSite: MetaSite = { base: 'https://www.instagram.com', cookieName: 'INSTAGRAM_COOKIE', appId: '936619743392459', label: 'Instagram' };
+
+// doc_id web app; berubah bila Instagram merilis build baru
+export const commentDocId = '29086430320952860';
+export const deleteCommentDocId = '27034318419564986';
+
+/** `replyTo` = id media numerik atau URL `/p|reel|tv/<kode>/` (kode = 11 karakter pertama). */
+export const instagramMediaId = (target: string): string => {
+    if (/^\d+$/.test(target)) {
+        return target;
+    }
+    let code: string | undefined;
+    try {
+        const { hostname, pathname } = new URL(target);
+        if (hostname === 'instagram.com' || hostname.endsWith('.instagram.com')) {
+            code = /\/(?:p|reel|reels|tv)\/([\w-]+)/.exec(pathname)?.[1];
+        }
+    } catch {
+        code = undefined;
+    }
+    if (!code) {
+        throw badRequest('"replyTo" must be an Instagram post or reel URL (or media id).');
+    }
+    return shortcodeToId(code.slice(0, 11));
+};
+
+export const buildCommentVariables = (mediaId: string, text: string) => ({ data: { comment_text: text, media_id: mediaId } });
+export const buildDeleteCommentVariables = (actor: string, mediaId: string, commentId: string) => ({ input: { actor_id: actor, client_mutation_id: '1', comment_id: commentId, media_id: mediaId } });
+
+export type InstagramPostInput = { text: string; replyTo?: string; media?: MediaInput[] };
+
+/** Rasio sisi feed yang diterima Instagram (lebar/tinggi): 4:5 sampai 1.91:1. */
+export const feedAspectOk = (width: number, height: number): boolean => {
+    const ratio = width / height;
+    return ratio >= 0.8 && ratio <= 1.91;
+};
+
+export const buildConfigureForm = (uploadId: string, caption: string, t: Pick<MetaTokens, 'dtsg'>): URLSearchParams =>
+    new URLSearchParams({
+        archive_only: 'false',
+        caption,
+        clips_share_preview_to_feed: '1',
+        disable_comments: '0',
+        disable_oa_reuse: 'false',
+        like_and_view_counts_disabled: '0',
+        media_share_flow: 'creation_flow',
+        source_type: 'library',
+        upload_id: uploadId,
+        video_subtitles_enabled: '0',
+        ...(t.dtsg && { fb_dtsg: t.dtsg, jazoest: jazoestOf(t.dtsg) }),
+    });
+
+export const photoRuploadParams = (uploadId: string, dims: { width: number; height: number }, mediaType: 1 | 2 = 1) => ({
+    ...(mediaType === 1 && { share_type: 'feed' }),
+    media_type: mediaType,
+    upload_id: uploadId,
+    upload_media_height: dims.height,
+    upload_media_width: dims.width,
+    provenance_metadata: JSON.stringify({ origin: ['EXTERNAL'] }),
+});
+
+export const reelRuploadParams = (uploadId: string, info: { width: number; height: number; durationMs: number }) => ({
+    'client-passthrough': '1',
+    is_clips_video: '1',
+    for_album: false,
+    is_sidecar: '0',
+    media_type: 2,
+    upload_id: uploadId,
+    upload_media_duration_ms: info.durationMs,
+    upload_media_height: info.height,
+    upload_media_width: info.width,
+    video_edit_params: { crop_height: info.height, crop_width: info.width, crop_x1: 0, crop_y1: 0, mute: false, trim_end: Math.round(info.durationMs) / 1000, trim_start: 0 },
+    video_format: '',
+    video_transform: null,
+    provenance_metadata: JSON.stringify({ origin: ['EXTERNAL'] }),
+});
+
+export const ruploadHeaders = (uploadId: string, size: number, type: string, params: object, rev: string | undefined, session: string): Record<string, string> => ({
+    accept: '*/*',
+    offset: '0',
+    'x-asbd-id': '359341',
+    'x-entity-length': String(size),
+    'x-entity-name': `fb_uploader_${uploadId}`,
+    'x-entity-type': type,
+    'x-ig-app-id': instagramSite.appId!,
+    'x-ig-max-touch-points': '0',
+    ...(rev && { 'x-instagram-ajax': rev }),
+    'x-instagram-rupload-params': JSON.stringify(params),
+    'x-web-session-id': session,
+});
+
+/** Body `configure_to_clips`: sama dengan configure ditambah `signed_body` (tanda tangan literal "SIGNATURE."). */
+export const buildClipsForm = (uploadId: string, caption: string, t: Pick<MetaTokens, 'dtsg'>): URLSearchParams => {
+    const form = buildConfigureForm(uploadId, caption, t);
+    form.set('qpl_active_flow_ids', '379199405');
+    form.set('signed_body', `SIGNATURE.${JSON.stringify({ archive_only: false, caption, clips_share_preview_to_feed: '1', disable_comments: '0', disable_oa_reuse: false, like_and_view_counts_disabled: '0', media_share_flow: 'creation_flow', source_type: 'library', upload_id: uploadId, video_subtitles_enabled: '0' })}`);
+    return form;
+};
+
+const webSessionId = () => [0, 0, 0].map(() => randomUUID().slice(0, 6)).join(':');
+
+const parseLoose = (text: string): any => {
+    try {
+        return JSON.parse(text.replace(/^for \(;;\);/, ''));
+    } catch {
+        return undefined;
+    }
+};
+
+const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Uint8Array; type: string }) => {
+    if (!['image/jpeg', 'image/png'].includes(media.type)) {
+        throw badRequest('Instagram photos must be JPEG or PNG.');
+    }
+    const dims = imageSize(media.bytes);
+    if (!dims) {
+        throw badRequest('Could not read the image size (JPEG or PNG expected).');
+    }
+    if (!feedAspectOk(dims.width, dims.height)) {
+        throw badRequest(`Instagram feed photos need an aspect ratio between 4:5 and 1.91:1 (got ${dims.width}x${dims.height}); crop the image first.`);
+    }
+    const uploadId = String(Date.now());
+    const session = webSessionId();
+    const up = await request(`https://i.instagram.com/rupload_igphoto/fb_uploader_${uploadId}`, {
+        method: 'POST',
+        mode: 'xhr',
+        retries: 0,
+        timeout: 120,
+        headers: { ...ruploadHeaders(uploadId, media.bytes.length, media.type, photoRuploadParams(uploadId, dims), tokens.rev, session), origin: instagramSite.base, referer: `${instagramSite.base}/`, cookie: tokens.cookie },
+        body: media.bytes,
+    });
+    const upBody = parseLoose(await up.text());
+    if (!up.ok || upBody?.status !== 'ok') {
+        throw mapMetaError(instagramSite, up.status, String(upBody?.message ?? upBody?.debug_info?.message ?? 'photo upload failed'));
+    }
+    const response = await request(`${instagramSite.base}/api/v1/media/configure/`, {
+        method: 'POST',
+        mode: 'xhr',
+        retries: 0,
+        timeout: 60,
+        headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
+        body: buildConfigureForm(uploadId, caption, tokens),
+    });
+    const body = parseLoose(await response.text());
+    const mediaOut = body?.media;
+    if (!response.ok || !mediaOut?.id) {
+        throw mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'configure failed'));
+    }
+    return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
+};
+
+export { postReel };
+
+const ruploadTo = async (url: string, tokens: MetaTokens, headers: Record<string, string>, body: Uint8Array, what: string) => {
+    const response = await request(url, {
+        method: 'POST',
+        mode: 'xhr',
+        retries: 0,
+        timeout: 600,
+        headers: { ...headers, origin: instagramSite.base, referer: `${instagramSite.base}/`, cookie: tokens.cookie },
+        body,
+    });
+    const parsed = parseLoose(await response.text());
+    if (!response.ok || parsed?.status !== 'ok') {
+        throw mapMetaError(instagramSite, response.status, String(parsed?.message ?? parsed?.debug_info?.message ?? `${what} upload failed`));
+    }
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Reel: rupload_igvideo → (cover opsional) → configure_to_clips diulang selama Instagram menjawab 202 (masih memproses). */
+const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uint8Array; type: string }, cover?: { bytes: Uint8Array; type: string }, pollMs = 3000) => {
+    const info = mp4Info(video.bytes);
+    if (!info) {
+        throw badRequest('Could not read the video (MP4/H.264 expected).');
+    }
+    const uploadId = String(Date.now());
+    const session = webSessionId();
+    await ruploadTo(`https://i.instagram.com/rupload_igvideo/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, video.bytes.length, video.type, reelRuploadParams(uploadId, info), tokens.rev, session), video.bytes, 'video');
+    if (cover) {
+        const dims = imageSize(cover.bytes);
+        if (!dims || !['image/jpeg', 'image/png'].includes(cover.type)) {
+            throw badRequest('The reel cover must be a JPEG or PNG image.');
+        }
+        await ruploadTo(`https://i.instagram.com/rupload_igphoto/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, cover.bytes.length, cover.type, photoRuploadParams(uploadId, dims, 2), tokens.rev, session), cover.bytes, 'cover');
+    }
+    for (let attempt = 0; attempt < 30; attempt++) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await request(`${instagramSite.base}/api/v1/media/configure_to_clips/`, {
+            method: 'POST',
+            mode: 'xhr',
+            retries: 0,
+            timeout: 60,
+            headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-ig-d': 'www', 'x-fb-qpl-active-flows': '379199405', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
+            body: buildClipsForm(uploadId, caption, tokens),
+        });
+        // eslint-disable-next-line no-await-in-loop
+        const body = parseLoose(await response.text());
+        const media = body?.payload?.media ?? body?.media;
+        if (media?.id) {
+            return { id: String(media.id), url: `${instagramSite.base}/reel/${media.code}/` };
+        }
+        if (body?.payload?.statusCode !== 202) {
+            throw mapMetaError(instagramSite, response.status, String(body?.message ?? body?.payload?.message ?? 'reel configure failed'));
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(pollMs);
+    }
+    throw new HttpError(502, 'Instagram kept processing the reel; check the profile before retrying.');
+};
+
+export const postInstagram = async (input: InstagramPostInput) => {
+    if (input.text.length > 2200) {
+        throw badRequest('An Instagram caption or comment is at most 2200 characters.');
+    }
+    if (input.replyTo) {
+        return commentInstagram(input as Required<Pick<InstagramPostInput, 'replyTo'>> & InstagramPostInput);
+    }
+    const media = input.media ?? [];
+    if (media.length === 0) {
+        throw badRequest('An Instagram post needs "media": one image, or one video (reel) with an optional image cover.');
+    }
+    const loaded = [];
+    for (const item of media) {
+        // eslint-disable-next-line no-await-in-loop
+        loaded.push(await loadMedia(item));
+    }
+    const videos = loaded.filter((m) => m.category === 'tweet_video');
+    if (videos.length > 1 || (videos.length === 1 && (loaded.length > 2 || (loaded.length === 2 && loaded[0].category !== 'tweet_video')))) {
+        throw badRequest('Send one video first, optionally followed by one image as its cover.');
+    }
+    if (videos.length === 0 && loaded.length > 1) {
+        throw badRequest('Carousel posts are not supported yet; send one image.');
+    }
+    const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
+    return videos.length === 1 ? postReel(tokens, input.text, loaded[0], loaded[1]) : postPhoto(tokens, input.text, loaded[0]);
+};
+
+const commentInstagram = async (input: InstagramPostInput & { replyTo: string }) => {
+    if (!input.text.trim()) {
+        throw badRequest('An Instagram comment needs "text".');
+    }
+    const mediaId = instagramMediaId(input.replyTo);
+    const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
+    const { status, body } = await metaMutation(instagramSite, tokens, 'PolarisPostCommentInputRevampedMutation', commentDocId, buildCommentVariables(mediaId, input.text));
+    const created = body?.data?.xig_comment_create;
+    const pk = created?.comment?.pk as string | undefined;
+    if (created?.__typename !== 'XIGCommentCreateMutationSuccessResponse' || !pk) {
+        const message = String(created?.message ?? created?.error_message ?? body?.errors?.[0]?.message ?? created?.__typename ?? `HTTP ${status}`);
+        throw mapMetaError(instagramSite, status, message);
+    }
+    const base = /^https?:/.test(input.replyTo) ? input.replyTo.replace(/\/?$/, '/') : undefined;
+    return { id: pk, url: base ? `${base}c/${pk}/` : `${instagramSite.base}/` };
+};
+
+/** `:id` = id media `<pk>_<userId>` (hapus postingan) atau id komentar numerik + `?media=` (hapus komentar). */
+export const deleteInstagram = async (id: string, media: string | undefined) => {
+    const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
+    if (/^\d+_\d+$/.test(id)) {
+        const response = await request(`${instagramSite.base}/api/v1/web/create/${id}/delete/`, {
+            method: 'POST',
+            mode: 'xhr',
+            retries: 0,
+            headers: metaHeaders(instagramSite, tokens, { 'x-ig-d': 'www', 'x-requested-with': 'XMLHttpRequest' }),
+            body: new URLSearchParams({ __d: 'www', __user: '0', __a: '1', dpr: '1', ...(tokens.dtsg && { fb_dtsg: tokens.dtsg, jazoest: jazoestOf(tokens.dtsg) }), lsd: tokens.lsd }),
+        });
+        const body = parseLoose(await response.text());
+        if (body?.payload?.did_delete !== true) {
+            throw mapMetaError(instagramSite, response.status, String(body?.message ?? `HTTP ${response.status}`));
+        }
+        return { id, deleted: true };
+    }
+    if (!/^\d+$/.test(id)) {
+        throw badRequest('The id must be a media id (<pk>_<userId>) or a numeric comment id.');
+    }
+    if (!media) {
+        throw badRequest('Deleting an Instagram comment needs ?media=<post URL or media id>.');
+    }
+    if (!tokens.actor) {
+        throw new HttpError(502, 'Instagram page changed: actor id not found.');
+    }
+    const { status, body } = await metaMutation(instagramSite, tokens, 'usePolarisDeleteCommentMutation', deleteCommentDocId, buildDeleteCommentVariables(tokens.actor, instagramMediaId(media), id));
+    if (body?.data?.xig_comment_delete?.__typename !== 'XIGCommentDeleteMutationSuccessResponse') {
+        throw mapMetaError(instagramSite, status, String(body?.errors?.[0]?.message ?? body?.data?.xig_comment_delete?.__typename ?? `HTTP ${status}`));
+    }
+    return { id, deleted: true };
+};

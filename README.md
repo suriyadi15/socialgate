@@ -160,11 +160,23 @@ Not cached, never retried (a repeated write could publish twice). Errors are `{"
 | `GET /twitter/me`           |                                                   | `{id, username, name}`               |
 | `POST /twitter/tweet`       | `{text, replyTo?, quoteUrl?, sensitive?, media?}` | `{id, url}`                          |
 | `DELETE /twitter/tweet/:id` |                                                   | `{id, deleted: true}`                |
+| `POST /threads/post`        | `{text, replyTo?}` (post URL or id; text only)    | `{id, url}`                          |
+| `DELETE /threads/post/:id`  |                                                   | `{id, deleted: true}`                |
+| `POST /instagram/post`      | `{text, media}`: one image (JPEG/PNG, aspect 4:5 to 1.91:1) = feed photo; one video (+ optional image cover) = reel. `{text, replyTo}` = comment | `{id, url}` |
+| `DELETE /instagram/post/:id` | `:id` = `<pk>_<userId>` deletes a post/reel; a numeric comment id needs `?media=<post URL or id>` | `{id, deleted: true}` |
+| `POST /facebook/post`       | `{text, media?, audience?}` = timeline post (up to 10 images or one video up to 5 MB); `audience` = `public` (default), `friends`, `only_me`. `{text, replyTo}` = comment | `{id, url}` |
+| `DELETE /facebook/post/:id` | `:id` = the id returned by the post call: a comment id (`Y29tbWVudDo…`) is deleted, a post id (`UzpfSTEw…`) is moved to the trash | `{id, deleted: true}` |
 
 `/session` always asks the platform (no cache). For X pass `?username=<account>`: the check is a logged-in `UserByScreenName` read, the call X accepts reliably; without it the account id comes from the `twid` cookie, and a jar without `twid` only proves that X handed out a `ct0`.
 `/session` answers: 200 means the credential is alive, 503 that it is expired or locked, 429 that the account is limited.
 When the platform changed the cookies during a request (new `ct0`, a jar built from a bare `auth_token`, a refreshed Facebook cookie), the response carries `X-Gate-Session: {"TWITTER_COOKIE":"auth_token=...; ct0=..."}`, the same shape as `X-Gate-Config`. The caller stores it and sends it next time; the gateway itself keeps nothing.
 `replyTo` is a tweet id or URL, `quoteUrl` a tweet URL. `media` is up to 4 images, or one GIF or video, each `{"url": "https://..."}` or `{"data": "<base64>", "type": "image/png"}`. Limits: image 5 MB, GIF 15 MB, video 512 MB (the JSON body is capped at 32 MB, use `url` for large files).
+
+> Not supported yet: Instagram carousels and stories, Facebook videos above 5 MB, GIFs, pages and groups. Reels were captured from the web app but only replayed in part (see `test/media.test.ts` for the pure parts); if Instagram refuses a reel without a cover, send an image after the video in `media`.
+>
+> TikTok has no write route: its comment call needs request signatures (X-Bogus, msToken) made by the page's anti-bot SDK.
+>
+> Writes for Threads, Instagram and Facebook use the GraphQL mutations of each web app (doc ids in `src/platforms/*-post.ts`); they change when a platform ships a new build, so re-capture them from the browser network tab when a call starts failing.
 
 > Posting through the web session is against X's terms and can get an account locked (error codes 226 / 326). Use a test account first. Query ids change with X's web builds, when a call breaks compare with [TwitterInternalAPIDocument](https://github.com/fa0311/TwitterInternalAPIDocument).
 
