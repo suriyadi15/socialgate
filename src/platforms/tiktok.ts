@@ -4,10 +4,11 @@ import { createHash } from 'node:crypto';
 import { load } from 'cheerio';
 
 import { tryGet } from '../cache';
-import { badRequest, HttpError } from '../errors';
+import { getEnv } from '../context';
+import { badRequest, HttpError, needsCredential } from '../errors';
 import type { Feed } from '../feed';
 import { escapeHtml } from '../html';
-import { getJson, getText } from '../http';
+import { getJson, getText, request } from '../http';
 
 const baseUrl = 'https://www.tiktok.com';
 
@@ -136,4 +137,22 @@ export const getLiveFeed = async (user: string): Promise<Feed> => {
             },
         ],
     };
+};
+
+/** Is TIKTOK_COOKIE still a logged-in session? Feeds stay public, this only checks the account. */
+export const getTiktokSession = async () => {
+    const cookie = getEnv('TIKTOK_COOKIE');
+    if (!cookie) {
+        throw needsCredential('TikTok sessions need TIKTOK_COOKIE.');
+    }
+    const response = await request(`${baseUrl}/passport/web/account/info/?aid=1988`, { headers: { cookie, accept: 'application/json' } });
+    if (response.status === 401 || response.status === 403) {
+        throw needsCredential('TikTok refused TIKTOK_COOKIE, it is expired or blocked.');
+    }
+    const body: any = await response.json().catch(() => undefined);
+    const id = body?.data?.user_id_str ?? body?.data?.user_id;
+    if (!id) {
+        throw needsCredential('TikTok did not accept TIKTOK_COOKIE, it is expired or blocked.');
+    }
+    return { account: { id: String(id), username: body.data.username as string | undefined } };
 };

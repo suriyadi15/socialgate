@@ -36,7 +36,7 @@ describe('write routes', () => {
         }
     });
     test('session routes exist for every platform that has accounts', async () => {
-        for (const platform of ['instagram', 'facebook']) {
+        for (const platform of ['instagram', 'facebook', 'threads', 'tiktok']) {
             expect((await app.request(`/${platform}/session`, { headers: auth })).status).toBe(503);
         }
     });

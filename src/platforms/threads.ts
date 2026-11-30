@@ -1,10 +1,11 @@
 // Ported from RSSHub lib/routes/threads/utils.ts and index.ts (default options)
 import { type CheerioAPI, load } from 'cheerio';
 
-import { badRequest, HttpError, notFound } from '../errors';
+import { getEnv } from '../context';
+import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
-import { getText } from '../http';
+import { getText, request } from '../http';
 import { parseDate } from '../time';
 
 const profileUrl = (user: string) => `https://www.threads.com/@${user}`;
@@ -154,4 +155,21 @@ export const getPostFeed = async (rawUser: string, id: string): Promise<Feed> =>
         icon: post.user?.profile_pic_url,
         items: [post, ...replies].map((p) => toItem(p)),
     };
+};
+
+/** Is THREADS_COOKIE (the sessionid cookie of the Instagram login) still a logged-in session? Feeds stay public, this only checks the account. */
+export const getThreadsSession = async () => {
+    const cookie = getEnv('THREADS_COOKIE');
+    if (!cookie) {
+        throw needsCredential('Threads sessions need THREADS_COOKIE.');
+    }
+    const response = await request('https://www.threads.com/', { headers: { cookie } });
+    if (response.status === 401 || response.status === 403 || new URL(response.url || 'https://www.threads.com/').pathname.startsWith('/login')) {
+        throw needsCredential('Threads refused THREADS_COOKIE, it is expired or blocked.');
+    }
+    const html = await response.text();
+    if (/"is_logged_in"\s*:\s*false/.test(html)) {
+        throw needsCredential('Threads refused THREADS_COOKIE, it is expired or blocked.');
+    }
+    return { account: { id: /(?:^|;\s*)ds_user_id=(\d+)/.exec(cookie)?.[1] } };
 };

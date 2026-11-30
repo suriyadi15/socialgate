@@ -155,7 +155,9 @@ const renderStory = (story: any) => {
     return { text: message?.text as string | undefined, html: text + attachments };
 };
 
-const fetchGraphql = async (friendlyName: string, docId: string, variables: Record<string, string | number | boolean | null>, limit: number, collect: (lines: any[]) => any[]) => {
+type Variable = string | number | boolean | null | Variable[] | { [key: string]: Variable };
+
+const fetchGraphql = async (friendlyName: string, docId: string, variables: Record<string, Variable>, limit: number, collect: (lines: any[]) => any[]) => {
     const lsd = randomBytes(16).toBase64({ alphabet: 'base64url', omitPadding: true });
     const jazoest = `2${Array.from(lsd, (char) => char.codePointAt(0)!).reduce((sum, code) => sum + code, 0)}`;
 
@@ -177,7 +179,7 @@ const fetchGraphql = async (friendlyName: string, docId: string, variables: Reco
         const cursor = pageInfo.end_cursor;
         // oxlint-disable-next-line no-await-in-loop - depends on previous response for cursor
         const text = await tryGet<string>(
-            `facebook:${friendlyName}:${variables.id}:${cursor ?? ''}`,
+            `facebook:${friendlyName}:${variables.id ?? JSON.stringify(variables.args)}:${cursor ?? ''}`,
             () =>
                 getText(`${baseUrl}/api/graphql/`, {
                     method: 'POST',
@@ -205,7 +207,7 @@ const fetchGraphql = async (friendlyName: string, docId: string, variables: Reco
     return items.slice(0, limit);
 };
 
-const fetchStories = (friendlyName: string, docId: string, variables: Record<string, string | number | boolean>, limit: number) =>
+const fetchStories = (friendlyName: string, docId: string, variables: Record<string, Variable>, limit: number) =>
     fetchGraphql(
         friendlyName,
         docId,
@@ -405,6 +407,36 @@ export const getReelsFeed = async (id: string): Promise<Feed> => {
             };
         }),
     };
+};
+
+/** Posts that match a keyword, newest first. Ported from RSSHub lib/routes/facebook/search.ts (needs FACEBOOK_COOKIE). */
+export const getSearchFeed = async (keyword: string): Promise<Feed> => {
+    if (!getEnv('FACEBOOK_COOKIE')) {
+        throw needsCredential('Facebook search needs FACEBOOK_COOKIE.');
+    }
+    const stories = await fetchStories(
+        'SearchCometResultsInitialResultsQuery',
+        '29282619334732828',
+        {
+            __relay_internal__pv__SearchCometRelatedSearchThumbnailDesignrelayprovider: true,
+            __relay_internal__pv__CometUFICommentActionLinkStableIDsrelayprovider: false,
+            __relay_internal__pv__GeminiUFISaveToKnowledgeHubGKrelayprovider: false,
+            allow_streaming: false,
+            args: {
+                callsite: 'COMET_GLOBAL_SEARCH',
+                config: { exact_match: false },
+                experience: { type: 'POSTS_TAB' },
+                filters: ['{"name":"recent_posts","args":""}'],
+                text: keyword,
+            },
+            feedbackSource: 23,
+            fetch_filters: true,
+            renderLocation: 'search_results_page',
+            stream_initial_count: 0,
+        },
+        15
+    );
+    return { title: `${keyword} - Facebook Search`, url: `${baseUrl}/search/posts/?q=${encodeURIComponent(keyword)}`, items: storiesToItems(stories) };
 };
 
 /** Is FACEBOOK_COOKIE still a logged-in session? Cookies the platform refreshes go back to the caller (X-Gate-Session). */

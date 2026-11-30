@@ -1,4 +1,6 @@
 import { getInstagramSession } from '../platforms/instagram';
+import { getThreadsSession } from '../platforms/threads';
+import { getTiktokSession } from '../platforms/tiktok';
 import { getFacebookSession } from '../platforms/facebook';
 import { getSession as getTwitterSession } from '../platforms/twitter-post';
 import { deleteTweet, getMe, postTweet } from '../platforms/twitter-post';
@@ -41,4 +43,6 @@ export const actions: Record<string, ActionRoutes> = {
     },
     instagram: { '/session': { GET: () => getInstagramSession() } },
     facebook: { '/session': { GET: () => getFacebookSession() } },
+    threads: { '/session': { GET: () => getThreadsSession() } },
+    tiktok: { '/session': { GET: () => getTiktokSession() } },
 };

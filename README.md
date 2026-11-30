@@ -100,6 +100,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 | `/facebook/page/:id`   | optional `FACEBOOK_COOKIE`                                        | Posts of a page                      |
 | `/facebook/group/:id`  | optional `FACEBOOK_COOKIE` (public groups; most need it)         | Posts of a group, `:id` is a number or a group name |
 | `/facebook/photos/:id` | optional `FACEBOOK_COOKIE`                                        | Photos of a page or profile          |
+| `/facebook/search/:keyword` | `FACEBOOK_COOKIE`                                          | Posts matching a keyword, newest first |
 | `/facebook/reels/:id`  | optional `FACEBOOK_COOKIE`                                        | Reels of a page or profile           |
 
 ```bash
@@ -154,6 +155,8 @@ Not cached, never retried (a repeated write could publish twice). Errors are `{"
 | `GET /twitter/session`      | query `username` (recommended)                    | `{account: {id, username, name}}`    |
 | `GET /instagram/session`    |                                                   | `{account: {id}}`                    |
 | `GET /facebook/session`     |                                                   | `{account: {id}}`                    |
+| `GET /threads/session`      | `THREADS_COOKIE` (sessionid of the Instagram login) | `{account: {id}}`                  |
+| `GET /tiktok/session`       | `TIKTOK_COOKIE`                                   | `{account: {id, username}}`          |
 | `GET /twitter/me`           |                                                   | `{id, username, name}`               |
 | `POST /twitter/tweet`       | `{text, replyTo?, quoteUrl?, sensitive?, media?}` | `{id, url}`                          |
 | `DELETE /twitter/tweet/:id` |                                                   | `{id, deleted: true}`                |
