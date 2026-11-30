@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { badRequest, HttpError } from '../errors';
 import { request } from '../http';
-import { mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
+import { jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
 import { loadMedia, type MediaInput } from './twitter-post';
 
 export const facebookSite: MetaSite = { base: 'https://www.facebook.com', cookieName: 'FACEBOOK_COOKIE', label: 'Facebook' };
@@ -232,14 +232,12 @@ export const uploadPhoto = async (actor: string, t: MetaTokens, bytes: Uint8Arra
     return String(id);
 };
 
-export const maxVideoBytes = 5 * 1024 * 1024; // satu chunk (default_chunk_size); chunk ganda belum diverifikasi
-
-/** Unggah satu video (satu chunk) lewat start → rupload → receive; mengembalikan video_id. */
-export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Array, type: string): Promise<string> => {
-    if (bytes.length > maxVideoBytes) {
-        throw new HttpError(413, `A Facebook video is at most ${maxVideoBytes / 1024 / 1024} MB for now (single chunk upload).`);
-    }
-    const cfgRes = await metaMutation(facebookSite, t, 'CometComposerVideoUploaderConfigQuery', uploaderConfigDocId, { actorID: actor, entryPoint: 'timeline', targetID: '' }, '/api/graphql/', { av: actor, __user: actor, __a: '1' });
+/**
+ * Unggah satu video lewat start → rupload → receive; mengembalikan video_id.
+ * Web app mengirim seluruh file dalam satu request rupload; `start_offset`/`end_offset` dari jawaban `start`
+ * hanya muncul di header dan akhiran URL (mis. 1 MB untuk file 7 MB), `receive` memakai ukuran file.
+ */
+export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Array, type: string): Promise<string> => {    const cfgRes = await metaMutation(facebookSite, t, 'CometComposerVideoUploaderConfigQuery', uploaderConfigDocId, { actorID: actor, entryPoint: 'timeline', targetID: '' }, '/api/graphql/', { av: actor, __user: actor, __a: '1' });
     let cfg: any = {};
     try {
         cfg = JSON.parse(cfgRes.body?.data?.viewer?.comet_composer_video_uploader_config ?? '{}');
@@ -259,7 +257,7 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
             retries: 0,
             timeout: 120,
             headers: { ...metaHeaders(facebookSite, t), X_FB_VIDEO_WATERFALL_ID: waterfall },
-            body: new URLSearchParams({ ...fields, __user: actor, __a: '1', ...(t.dtsg && { fb_dtsg: t.dtsg }), lsd: t.lsd, dpr: '1' }),
+            body: new URLSearchParams({ ...fields, ...webForm(actor, t), ...(t.dtsg && { fb_dtsg: t.dtsg, jazoest: jazoestOf(t.dtsg) }), lsd: t.lsd }),
         });
         const body = parseJson(await response.text());
         if (!body?.payload) {
@@ -273,8 +271,10 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
     if (!videoId || !sessionId) {
         throw new HttpError(502, 'Facebook did not start the video upload.');
     }
+    const from = Number(started.start_offset ?? 0);
+    const to = Number(started.end_offset ?? bytes.length);
     const t0 = Date.now();
-    const rupload = await request(`https://${ruploadHost}/fb_video/${randomUUID().replaceAll('-', '')}-0-${bytes.length}?dpr=1`, {
+    const rupload = await request(`https://${ruploadHost}/fb_video/${randomUUID().replaceAll('-', '')}-${from}-${to}?dpr=1`, {
         method: 'POST',
         mode: 'xhr',
         retries: 0,
@@ -282,18 +282,18 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
         headers: {
             ...metaHeaders(facebookSite, t),
             'content-type': 'application/octet-stream',
-            offset: '0',
+            offset: String(from),
             'x-entity-length': String(bytes.length),
             'x-entity-name': `video.${ext}`,
             'x-entity-type': type,
             'x-total-asset-size': String(bytes.length),
             composer_session_id: randomUUID(),
-            end_offset: String(bytes.length),
+            end_offset: String(to),
             id: sessionId,
             product_media_id: videoId,
-            start_offset: '0',
+            start_offset: String(from),
         },
-        body: bytes,
+        body: from > 0 ? bytes.slice(from) : bytes,
     });
     const chunk = (await rupload.json().catch(() => ({})))?.h as string | undefined;
     if (!rupload.ok || !chunk) {

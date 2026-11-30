@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { imageSize } from '../src/platforms/image-size';
-import { buildClipsForm, buildConfigureForm, feedAspectOk, photoRuploadParams, reelRuploadParams, ruploadHeaders } from '../src/platforms/instagram-post';
+import { buildClipsForm, buildConfigureForm, buildSidecarBody, feedAspectOk, photoRuploadParams, reelRuploadParams, ruploadHeaders } from '../src/platforms/instagram-post';
 import { jazoestOf } from '../src/platforms/meta-web';
 import { mp4Info } from '../src/platforms/mp4-info';
 
@@ -80,11 +80,21 @@ describe('instagram builders', () => {
         expect(JSON.parse(h['x-instagram-rupload-params'])).toEqual({ a: 1 });
         expect(h).not.toHaveProperty('x-csrftoken'); // tidak ada di request browser, memicu CORS
     });
+    test('carousel: params tanpa share_type dan body JSON sidecar', () => {
+        expect(photoRuploadParams('1', { width: 1080, height: 1080 }, 1, true)).not.toHaveProperty('share_type');
+        const body = JSON.parse(buildSidecarBody(['a', 'b'], 'hai', { dtsg: 'ab' }, '9'));
+        expect(body.children_metadata).toEqual([{ upload_id: 'a' }, { upload_id: 'b' }]);
+        expect(body).toMatchObject({ caption: 'hai', client_sidecar_id: '9', media_share_flow: 'creation_flow', fb_dtsg: 'ab' });
+        expect(body.jazoest).toBe(jazoestOf('ab'));
+    });
     test('form configure dan clips', () => {
         const f = buildConfigureForm('7', 'hai', { dtsg: 'ab' });
         expect(f.get('upload_id')).toBe('7');
         expect(f.get('jazoest')).toBe(jazoestOf('ab'));
-        const c = buildClipsForm('7', 'hai', { dtsg: 'ab' });
+        const c = buildClipsForm('7', 'hai', { dtsg: 'ab', lsd: 'L', rev: '55', hsi: '66' });
+        expect(c.get('__user')).toBe('0');
+        expect(c.get('lsd')).toBe('L');
+        expect(c.get('__rev')).toBe('55');
         expect(c.get('signed_body')).toStartWith('SIGNATURE.{');
         expect(JSON.parse(c.get('signed_body')!.slice('SIGNATURE.'.length))).toMatchObject({ caption: 'hai', upload_id: '7', disable_oa_reuse: false });
         expect(c.get('qpl_active_flow_ids')).toBe('379199405');

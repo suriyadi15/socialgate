@@ -54,7 +54,9 @@ paths:
     post:
       tags: [Threads]
       summary: Post text, or reply to a post
-      description: Credential `THREADS_COOKIE` (the `sessionid` of the Instagram login). Text only, at most 500 characters.
+      description: |
+        Credential `THREADS_COOKIE` (the `sessionid` of the Instagram login). At most 500 characters of text,
+        plus optionally one image (JPEG/PNG) or one MP4 video in `media`; Threads extracts the video cover itself.
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
       requestBody:
         required: true
@@ -83,7 +85,8 @@ paths:
         Credential `FACEBOOK_COOKIE` with `c_user` and `xs`.
 
         Without `replyTo` the call creates a timeline post: text, 1 to 10 images, or one video (at most
-        5 MB for now). With `replyTo` it creates a comment. `audience` defaults to `public`.
+        any size the proxy and memory allow; replaying its byte upload outside the web app was not verified).
+        With `replyTo` it creates a comment. `audience` defaults to `public`.
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
       requestBody:
         required: true
@@ -126,8 +129,8 @@ paths:
         Credential `INSTAGRAM_COOKIE` with `sessionid` (and `csrftoken` when present).
 
         With `replyTo` the call creates a comment. Without it, `media` is required: one JPEG/PNG photo
-        whose width/height ratio is between 4:5 and 1.91:1 (not cropped by the gateway), or one MP4
-        (H.264) video optionally followed by one image used as its cover (reel). Reels are processed by
+        whose width/height ratio is between 4:5 and 1.91:1 (not cropped by the gateway), 2 to 10 such images
+        (carousel), or one MP4 (H.264) video optionally followed by one image used as its cover (reel). Reels are processed by
         Instagram asynchronously; the gateway polls for about 90 seconds and then answers 502 if it is
         still processing.
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
@@ -243,10 +246,14 @@ components:
         warmup: { type: boolean, description: 'false skips opening the target tweet before a reply (tests)' }
     ThreadsInput:
       type: object
-      required: [text]
       properties:
         text: { type: string, maxLength: 500 }
         replyTo: { type: string, description: 'Post URL (`/@user/post/<code>` or `/t/<code>`), code, or numeric id' }
+        media:
+          type: array
+          maxItems: 1
+          description: One image (JPEG/PNG) or one MP4 video
+          items: { $ref: '#/components/schemas/Media' }
     FacebookInput:
       type: object
       properties:
@@ -257,7 +264,7 @@ components:
         media:
           type: array
           maxItems: 10
-          description: Up to 10 images, or exactly one video of at most 5 MB. Not for comments.
+          description: Up to 10 images, or exactly one video. Not for comments.
           items: { $ref: '#/components/schemas/Media' }
         audience: { type: string, enum: [public, friends, only_me], default: public }
     InstagramInput:
@@ -267,8 +274,8 @@ components:
         replyTo: { type: string, description: 'Post or reel URL (`/p/`, `/reel/`, `/tv/`) or numeric media id; makes the call a comment' }
         media:
           type: array
-          maxItems: 2
-          description: One image (feed photo), or one video optionally followed by one image as cover (reel)
+          maxItems: 10
+          description: One image (feed photo), 2 to 10 images (carousel), or one video optionally followed by one image as cover (reel)
           items: { $ref: '#/components/schemas/Media' }
     Posted:
       type: object

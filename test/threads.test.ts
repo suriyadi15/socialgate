@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { createApp } from '../src/app';
-import { buildDeleteForm, buildThreadsForm, mapThreadsError, threadsTargetId } from '../src/platforms/threads-post';
+import { buildDeleteForm, buildThreadsForm, mapThreadsError, ruploadParams, threadsTargetId } from '../src/platforms/threads-post';
 import { idToShortcode, shortcodeToId } from '../src/platforms/shortcode';
 
 const app = createApp('k');
@@ -48,6 +48,28 @@ describe('threads form', () => {
         const form = buildDeleteForm('123', { lsd: 'l', dtsg: 'd' });
         expect(JSON.parse(form.get('variables')!)).toEqual({ mediaID: '123' });
         expect(form.get('fb_api_req_friendly_name')).toBe('useBarcelonaDeletePostWWWMutation');
+    });
+});
+
+describe('threads media', () => {
+    test('form dengan media: tanpa publish_mode, dengan is_threads dan nav_chain', () => {
+        const form = buildThreadsForm({ text: 'halo' }, '7', 'sid', true);
+        expect(form.get('publish_mode')).toBeNull();
+        expect(form.get('is_threads')).toBe('true');
+        expect(form.get('nav_chain')).toContain('ig_text_feed_timeline');
+        expect(form.get('upload_id')).toBe('7');
+        expect(buildThreadsForm({ text: 'halo' }, '7', 'sid').get('publish_mode')).toBe('text_post');
+    });
+    test('params rupload gambar dan video', () => {
+        expect(ruploadParams('image', '1', { width: 10, height: 20 })).toEqual({ is_sidecar: '0', is_threads: '1', media_type: 1, upload_id: '1', upload_media_height: 20, upload_media_width: 10 });
+        expect(ruploadParams('video', '1', { width: 10, height: 20 })).toMatchObject({ extract_cover_frame: '1', media_type: 2 });
+    });
+    test('route: banyak media dan teks kosong ditolak 400', async () => {
+        const cfg = { 'x-gate-config': JSON.stringify({ THREADS_COOKIE: 'sessionid=a' }) };
+        const many = await app.request('/threads/post', { method: 'POST', headers: { ...auth, ...cfg, 'content-type': 'application/json' }, body: JSON.stringify({ text: 'a', media: [{ url: 'https://x.test/1.jpg' }, { url: 'https://x.test/2.jpg' }] }) });
+        expect(many.status).toBe(400);
+        const empty = await app.request('/threads/post', { method: 'POST', headers: { ...auth, ...cfg, 'content-type': 'application/json' }, body: JSON.stringify({ text: ' ' }) });
+        expect(empty.status).toBe(400);
     });
 });
 

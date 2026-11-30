@@ -62,8 +62,8 @@ export const buildConfigureForm = (uploadId: string, caption: string, t: Pick<Me
         ...(t.dtsg && { fb_dtsg: t.dtsg, jazoest: jazoestOf(t.dtsg) }),
     });
 
-export const photoRuploadParams = (uploadId: string, dims: { width: number; height: number }, mediaType: 1 | 2 = 1) => ({
-    ...(mediaType === 1 && { share_type: 'feed' }),
+export const photoRuploadParams = (uploadId: string, dims: { width: number; height: number }, mediaType: 1 | 2 = 1, sidecar = false) => ({
+    ...(mediaType === 1 && !sidecar && { share_type: 'feed' }),
     media_type: mediaType,
     upload_id: uploadId,
     upload_media_height: dims.height,
@@ -101,9 +101,15 @@ export const ruploadHeaders = (uploadId: string, size: number, type: string, par
     'x-web-session-id': session,
 });
 
-/** Body `configure_to_clips`: sama dengan configure ditambah `signed_body` (tanda tangan literal "SIGNATURE."). */
-export const buildClipsForm = (uploadId: string, caption: string, t: Pick<MetaTokens, 'dtsg'>): URLSearchParams => {
+/** Body `configure_to_clips`: sama dengan configure ditambah `signed_body` (tanda tangan literal "SIGNATURE.") dan field Comet. */
+export const buildClipsForm = (uploadId: string, caption: string, t: Partial<Pick<MetaTokens, 'dtsg' | 'lsd' | 'rev' | 'hsi'>>): URLSearchParams => {
     const form = buildConfigureForm(uploadId, caption, t);
+    // Tanpa field Comet ini Instagram menjawab "Log in to continue"
+    for (const [key, value] of Object.entries({ __d: 'www', __user: '0', __a: '1', dpr: '1', __comet_req: '7', __rev: t.rev, __hsi: t.hsi, lsd: t.lsd })) {
+        if (value) {
+            form.set(key, value);
+        }
+    }
     form.set('qpl_active_flow_ids', '379199405');
     form.set('signed_body', `SIGNATURE.${JSON.stringify({ archive_only: false, caption, clips_share_preview_to_feed: '1', disable_comments: '0', disable_oa_reuse: false, like_and_view_counts_disabled: '0', media_share_flow: 'creation_flow', source_type: 'library', upload_id: uploadId, video_subtitles_enabled: '0' })}`);
     return form;
@@ -119,7 +125,8 @@ const parseLoose = (text: string): any => {
     }
 };
 
-const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Uint8Array; type: string }) => {
+/** Validasi dan unggah satu foto; `sidecar` = bagian carousel (params tanpa `share_type`). Mengembalikan upload_id. */
+const uploadPhoto = async (tokens: MetaTokens, media: { bytes: Uint8Array; type: string }, session: string, sidecar: boolean, seq: number): Promise<string> => {
     if (!['image/jpeg', 'image/png'].includes(media.type)) {
         throw badRequest('Instagram photos must be JPEG or PNG.');
     }
@@ -130,20 +137,25 @@ const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Ui
     if (!feedAspectOk(dims.width, dims.height)) {
         throw badRequest(`Instagram feed photos need an aspect ratio between 4:5 and 1.91:1 (got ${dims.width}x${dims.height}); crop the image first.`);
     }
-    const uploadId = String(Date.now());
-    const session = webSessionId();
+    const uploadId = String(Date.now() + seq);
     const up = await request(`https://i.instagram.com/rupload_igphoto/fb_uploader_${uploadId}`, {
         method: 'POST',
         mode: 'xhr',
         retries: 0,
         timeout: 120,
-        headers: { ...ruploadHeaders(uploadId, media.bytes.length, media.type, photoRuploadParams(uploadId, dims), tokens.rev, session), origin: instagramSite.base, referer: `${instagramSite.base}/`, cookie: tokens.cookie },
+        headers: { ...ruploadHeaders(uploadId, media.bytes.length, media.type, photoRuploadParams(uploadId, dims, 1, sidecar), tokens.rev, session), origin: instagramSite.base, referer: `${instagramSite.base}/`, cookie: tokens.cookie },
         body: media.bytes,
     });
     const upBody = parseLoose(await up.text());
     if (!up.ok || upBody?.status !== 'ok') {
         throw mapMetaError(instagramSite, up.status, String(upBody?.message ?? upBody?.debug_info?.message ?? 'photo upload failed'));
     }
+    return uploadId;
+};
+
+const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Uint8Array; type: string }) => {
+    const session = webSessionId();
+    const uploadId = await uploadPhoto(tokens, media, session, false, 0);
     const response = await request(`${instagramSite.base}/api/v1/media/configure/`, {
         method: 'POST',
         mode: 'xhr',
@@ -160,7 +172,42 @@ const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Ui
     return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
 };
 
-export { postReel };
+/** Body JSON `configure_sidecar` (carousel): `jazoest` dan `fb_dtsg` ikut di dalam JSON. */
+export const buildSidecarBody = (uploadIds: string[], caption: string, t: Pick<MetaTokens, 'dtsg'>, clientId: string): string =>
+    JSON.stringify({
+        archive_only: false,
+        caption,
+        children_metadata: uploadIds.map((id) => ({ upload_id: id })),
+        client_sidecar_id: clientId,
+        disable_comments: '0',
+        like_and_view_counts_disabled: 0,
+        media_share_flow: 'creation_flow',
+        source_type: 'library',
+        ...(t.dtsg && { jazoest: jazoestOf(t.dtsg), fb_dtsg: t.dtsg }),
+    });
+
+const postCarousel = async (tokens: MetaTokens, caption: string, items: Array<{ bytes: Uint8Array; type: string }>) => {
+    const session = webSessionId();
+    const uploadIds: string[] = [];
+    for (const [index, item] of items.entries()) {
+        // eslint-disable-next-line no-await-in-loop
+        uploadIds.push(await uploadPhoto(tokens, item, session, true, index));
+    }
+    const response = await request(`${instagramSite.base}/api/v1/media/configure_sidecar/`, {
+        method: 'POST',
+        mode: 'xhr',
+        retries: 0,
+        timeout: 60,
+        headers: metaHeaders(instagramSite, tokens, { 'content-type': 'application/json', 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
+        body: buildSidecarBody(uploadIds, caption, tokens, String(Date.now())),
+    });
+    const body = parseLoose(await response.text());
+    const mediaOut = body?.media;
+    if (!response.ok || !mediaOut?.id) {
+        throw mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'carousel configure failed'));
+    }
+    return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
+};
 
 const ruploadTo = async (url: string, tokens: MetaTokens, headers: Record<string, string>, body: Uint8Array, what: string) => {
     const response = await request(url, {
@@ -229,7 +276,7 @@ export const postInstagram = async (input: InstagramPostInput) => {
     }
     const media = input.media ?? [];
     if (media.length === 0) {
-        throw badRequest('An Instagram post needs "media": one image, or one video (reel) with an optional image cover.');
+        throw badRequest('An Instagram post needs "media": one image, 2 to 10 images (carousel), or one video (reel) with an optional image cover.');
     }
     const loaded = [];
     for (const item of media) {
@@ -240,11 +287,14 @@ export const postInstagram = async (input: InstagramPostInput) => {
     if (videos.length > 1 || (videos.length === 1 && (loaded.length > 2 || (loaded.length === 2 && loaded[0].category !== 'tweet_video')))) {
         throw badRequest('Send one video first, optionally followed by one image as its cover.');
     }
-    if (videos.length === 0 && loaded.length > 1) {
-        throw badRequest('Carousel posts are not supported yet; send one image.');
+    if (videos.length === 0 && loaded.length > 10) {
+        throw badRequest('A carousel holds at most 10 images.');
     }
     const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
-    return videos.length === 1 ? postReel(tokens, input.text, loaded[0], loaded[1]) : postPhoto(tokens, input.text, loaded[0]);
+    if (videos.length === 1) {
+        return postReel(tokens, input.text, loaded[0], loaded[1]);
+    }
+    return loaded.length > 1 ? postCarousel(tokens, input.text, loaded) : postPhoto(tokens, input.text, loaded[0]);
 };
 
 const commentInstagram = async (input: InstagramPostInput & { replyTo: string }) => {

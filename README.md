@@ -175,9 +175,9 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
 | Platform | Post | Comment / reply | Delete | Session |
 | --- | --- | --- | --- | --- |
 | X | `POST /twitter/tweet` (text, media, quote) | same route with `replyTo` | `DELETE /twitter/tweet/:id` | `GET /twitter/session` |
-| Threads | `POST /threads/post` (text) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` |
+| Threads | `POST /threads/post` (text, image, video) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` |
 | Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` |
-| Instagram | `POST /instagram/post` (photo, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` |
+| Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` |
 | TikTok | not supported | not supported | not supported | `GET /tiktok/session` |
 
 ### Request bodies
@@ -200,7 +200,7 @@ X keeps its own body, see [X / Twitter](#x--twitter-1).
 | | |
 | --- | --- |
 | Credential | `THREADS_COOKIE`: the `sessionid` of the Instagram login |
-| Post | `{ "text": "..." }`, at most 500 characters, text only |
+| Post | `{ "text": "..." }`, at most 500 characters. Optional `media`: exactly one image (JPEG/PNG) or one MP4 video; Threads picks the video cover itself. Carousels and GIFs are not supported yet |
 | Reply | `{ "text": "...", "replyTo": "https://www.threads.com/@user/post/<code>" }` (also `/t/<code>`, a bare code or the numeric id) |
 | Delete | `DELETE /threads/post/:id` with the numeric `id` from the post call |
 
@@ -219,7 +219,7 @@ curl -X POST http://localhost:3000/threads/post \
 | Credential | `FACEBOOK_COOKIE` with `c_user` and `xs` |
 | Text post | `{ "text": "...", "audience": "only_me" }` on the account's own timeline |
 | Photo post | `media`: 1 to 10 images (JPEG/PNG) |
-| Video post | `media`: exactly one video, at most 5 MB for now (single chunk). Images and video cannot be mixed; GIFs are not supported |
+| Video post | `media`: exactly one video (MP4). Images and video cannot be mixed; GIFs are not supported |
 | Comment | `{ "text": "...", "replyTo": "https://www.facebook.com/<page>/posts/<id>" }`. Accepted URL shapes: `/posts/<id>`, `/permalink/<id>`, `/videos/<id>`, `/reel/<id>`, `?story_fbid=<id>`, `?fbid=<id>`, or a bare id. Text up to 8000 characters |
 | Delete | `DELETE /facebook/post/:id`. A comment id (`Y29tbWVudDo…`) is deleted; a post id (`UzpfSTEw…`) is **moved to the trash** (Facebook keeps it 30 days) |
 
@@ -241,6 +241,7 @@ curl -X POST http://localhost:3000/facebook/post \
 | --- | --- |
 | Credential | `INSTAGRAM_COOKIE` with `sessionid` (and `csrftoken` when present) |
 | Photo post | `media`: one JPEG or PNG whose width/height ratio is between 4:5 and 1.91:1. The gateway does not crop; a photo outside the range is answered `400` |
+| Carousel | `media`: 2 to 10 JPEG/PNG images, each within the same aspect range |
 | Reel | `media`: one MP4 (H.264) video, optionally followed by one image used as the cover. The gateway reads size and duration from the MP4 header |
 | Comment | `{ "text": "...", "replyTo": "https://www.instagram.com/p/<code>/" }` (also `/reel/`, `/tv/`, or the numeric media id). Up to 2200 characters |
 | Delete a post or reel | `DELETE /instagram/post/:id` with the media id `<pk>_<userId>` returned by the post call |
@@ -288,8 +289,8 @@ Threads, Instagram and Facebook are written with the same calls the logged-in we
 
 - The persisted query ids (`doc_id`) and some field names are fixed in `src/platforms/{threads,instagram,facebook}-post.ts`. They change when a platform ships a new web build. A call that starts answering `502` or `field_exception` usually needs its request re-captured from the Network tab of a logged-in browser and the constant updated.
 - Automation can get an account restricted or locked. Use a test account first, post at a human pace, and expect `422` and `503` to appear.
-- Not supported yet: Instagram carousels and stories, Facebook videos above 5 MB, GIFs on Facebook and Instagram, Facebook pages and groups, TikTok.
-- What is verified: Threads (post, reply, delete), Facebook (text, photo, comment, delete), Instagram (photo, comment, delete), each replayed live against a real account. The Facebook video and Instagram reel flows were captured from the web app but not replayed end to end; Instagram may refuse a reel without a cover, in which case send an image after the video.
+- Not supported yet: Instagram stories, GIFs, Threads carousels, Facebook pages and groups, TikTok.
+- What is verified, each replayed live from a logged-in browser against a real account: Threads (text, image, video, reply, delete), Facebook (text, photo, comment, delete), Instagram (photo, carousel, reel with cover, comment, delete). Not replayed: Facebook video (the web app accepts it, but replaying the byte upload from outside the app was refused with `NotAuthorizedError`, so expect it to need more work), Facebook multi-photo posts, Facebook `audience` values other than `only_me`, Instagram reels without a cover, and everything through the gateway with a real cookie.
 
 ## Credentials and example values
 
