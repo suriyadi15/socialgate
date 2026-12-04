@@ -7,6 +7,7 @@ import { getFacebookSession } from '../platforms/facebook';
 import { deleteFacebook, postFacebook } from '../platforms/facebook-post';
 import { getSession as getTwitterSession } from '../platforms/twitter-post';
 import { deleteTweet, getMe, postTweet } from '../platforms/twitter-post';
+import { loginTwitter } from '../platforms/twitter-login';
 import { badRequest } from '../errors';
 import type { MediaInput, TweetInput } from '../platforms/twitter-post';
 import type { ActionRoutes } from './types';
@@ -65,6 +66,7 @@ export const asPostInput = (body: unknown) => {
 export const actions: Record<string, ActionRoutes> = {
     twitter: {
         '/session': { GET: ({ query }) => getTwitterSession(query.username) },
+        '/login': { POST: () => loginTwitter() },
         '/me': { GET: () => getMe() },
         '/tweet': { POST: ({ body }) => postTweet(asTweetInput(body)) },
         '/tweet/:id': { DELETE: ({ params }) => deleteTweet(params.id) },

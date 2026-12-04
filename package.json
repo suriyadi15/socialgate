@@ -1,6 +1,6 @@
 {
     "name": "socialgate",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "license": "AGPL-3.0-only",
     "private": true,
     "type": "module",
@@ -14,6 +14,9 @@
         "cheerio": "^1.2.0",
         "hono": "^4.13.20",
         "linkedom": "0.18.15",
+        "playwright-core": "^1.65.2",
+        "playwright-extra": "^4.3.6",
+        "puppeteer-extra-plugin-stealth": "^2.11.2",
         "tough-cookie": "^6.1.0",
         "x-client-transaction-id": "^0.3.3",
         "youtubei.js": "^18.3.0"

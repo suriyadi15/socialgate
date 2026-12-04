@@ -171,14 +171,15 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
 
 - **Renewed cookies** come back in the response header `X-Gate-Session` (same shape as `X-Gate-Config`). The caller stores them and sends them next time; the gateway keeps nothing.
 - **Session check**, `GET /<platform>/session`, always asks the platform: `200` alive, `503` expired or locked, `429` limited.
+- **Password login (X only)**, `POST /twitter/login`: runs X's web login with `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`, answering the 2FA challenge with `TWITTER_TOTP_SECRET` (base32) when X asks for it; the account's `PROXY_URI` and `TWITTER_USER_AGENT` are used for every step. The fresh cookie jar comes back in `X-Gate-Session` (`200`), so the caller does not need to paste cookies. The body is `{}`. An email confirmation-code challenge is not supported (`503`). At most two logins run at once and one login per account per minute, beyond that `429`. Every step is a single attempt, never retried. The login drives X's web login page in headless Chromium (the old onboarding API flow no longer logs in), so Chromium must be installed (the Docker image has it) or named by `CHROME_BIN`; `CHROME_HEADLESS=0` shows the browser window to watch the login. A SOCKS proxy with credentials cannot be used by the browser (`400`); use an http proxy or a SOCKS proxy without credentials.
 
-| Platform | Post | Comment / reply | Delete | Session |
-| --- | --- | --- | --- | --- |
-| X | `POST /twitter/tweet` (text, media, quote) | same route with `replyTo` | `DELETE /twitter/tweet/:id` | `GET /twitter/session` |
-| Threads | `POST /threads/post` (text, image, video) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` |
-| Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` |
-| Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` |
-| TikTok | not supported | not supported | not supported | `GET /tiktok/session` |
+| Platform | Post | Comment / reply | Delete | Session | Login |
+| --- | --- | --- | --- | --- | --- |
+| X | `POST /twitter/tweet` (text, media, quote) | same route with `replyTo` | `DELETE /twitter/tweet/:id` | `GET /twitter/session` | `POST /twitter/login` |
+| Threads | `POST /threads/post` (text, image, video) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` | not supported |
+| Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` | not supported |
+| Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` | not supported |
+| TikTok | not supported | not supported | not supported | `GET /tiktok/session` | not supported |
 
 ### Request bodies
 
@@ -314,6 +315,8 @@ CONTENT_TTL=3600     # seconds details (user ids, tokens, ...) are cached
 | `TWITTER_CONSUMER_KEY` / `TWITTER_CONSUMER_SECRET` | API key and secret of a developer app (`/twitter/trends` only)                                      |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | OAuth client of a Google Cloud project with the YouTube Data API enabled, and a refresh token of the account for the scope `https://www.googleapis.com/auth/youtube.readonly` (`/youtube/subscriptions` only) |
 | `TWITTER_USER_AGENT` | `Mozilla/5.0 (Macintosh; ...) Chrome/142.0.0.0 Safari/537.36` (the user agent of the browser the cookies came from; `sec-ch-ua*` headers are derived from it, Firefox/Safari send none) |
+| `TWITTER_USERNAME` / `TWITTER_PASSWORD` / `TWITTER_EMAIL` | Login credentials of the X account (`POST /twitter/login` only): the password plus the username or the email as the identifier |
+| `TWITTER_TOTP_SECRET` | `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` (base32 secret of the account's 2FA authenticator, `POST /twitter/login` only; the 2FA code is computed at the moment X asks for it) |
 | `PROXY_URI`          | `socks5h://user:pass@127.0.0.1:1080` or `http://user:pass@proxy.example.com:8080`                   |
 
 Example request per credential:

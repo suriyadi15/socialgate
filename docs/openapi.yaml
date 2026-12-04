@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: socialgate write API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Posting, commenting, deleting and session checks for X, Threads, Facebook and Instagram, using the
     logged-in web session (cookie) of an account. Feed routes (JSON Feed) are documented in the README.
@@ -160,6 +160,42 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Deleted' }
         default: { $ref: '#/components/responses/Error' }
+  /twitter/login:
+    post:
+      tags: [Session]
+      summary: Log in to X with username and password, returning a fresh session
+      description: |
+        Logs in through X's web login page (headless Chromium) with `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`,
+        answering the 2FA challenge with `TWITTER_TOTP_SECRET` (base32) when X asks for it. The fresh
+        cookie jar comes back in `X-Gate-Session`. The account's `PROXY_URI` and `TWITTER_USER_AGENT` are
+        used by the browser (a SOCKS proxy with credentials is refused, 400). An email confirmation-code
+        challenge is not supported. 429 = another login for
+        this account was tried less than 60s ago, the gateway is already logging two accounts in, or X
+        (Cloudflare) rate-limits logins from the gateway's IP after too many attempts (the message says how long).
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              example: {}
+      responses:
+        '200':
+          description: The login succeeded, the session cookie is in `X-Gate-Session`
+          headers:
+            X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account:
+                    type: object
+                    properties:
+                      id: { type: string, description: Numeric account id, when the jar carries `twid` }
+                      username: { type: string }
+        default: { $ref: '#/components/responses/Error' }
   /twitter/session:
     get:
       tags: [Session]
@@ -216,7 +252,8 @@ components:
       description: |
         JSON object with the credential of the platform and optionally `PROXY_URI`
         (`http`, `https`, `socks5`, `socks5h`), at most 8192 characters. Keys: `TWITTER_AUTH_TOKEN`,
-        `TWITTER_COOKIE`, `TWITTER_USER_AGENT`, `INSTAGRAM_COOKIE`, `FACEBOOK_COOKIE`, `THREADS_COOKIE`,
+        `TWITTER_COOKIE`, `TWITTER_USER_AGENT`, `TWITTER_USERNAME`, `TWITTER_PASSWORD`, `TWITTER_EMAIL`,
+        `TWITTER_TOTP_SECRET` (login), `INSTAGRAM_COOKIE`, `FACEBOOK_COOKIE`, `THREADS_COOKIE`,
         `TIKTOK_COOKIE`, `PROXY_URI`. The older names `X-Rssgate-Config` and `X-Postgate-Config` still work.
       schema: { type: string }
       example: '{"FACEBOOK_COOKIE":"c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1"}'
