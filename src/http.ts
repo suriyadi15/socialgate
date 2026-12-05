@@ -1,5 +1,5 @@
 import { getEnv } from './context';
-import { HttpError, needsCredential, notFound } from './errors';
+import { badRequest, HttpError, needsCredential, notFound } from './errors';
 
 const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36';
 
@@ -99,6 +99,31 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
         }
     }
     throw new HttpError(502, `Request to ${new URL(url).host} failed: ${(lastError as Error)?.message ?? lastError}`);
+};
+
+/**
+ * Like `request`, but follows redirects only while they stay on hosts `allowed` accepts (at most 5 hops). A redirect to any
+ * other host is refused (400), so a caller-supplied URL can never make the service fetch a foreign host. `response.url`
+ * of the answer is the final URL.
+ */
+export const requestWithin = async (url: string, allowed: (host: string) => boolean, options: Omit<FetchOptions, 'redirect'> = {}): Promise<{ response: Response; url: string }> => {
+    let current = url;
+    for (let hop = 0; hop <= 5; hop++) {
+        const target = new URL(current);
+        if (target.protocol !== 'https:' || !allowed(target.hostname.toLowerCase())) {
+            throw badRequest(`Refusing to fetch ${target.protocol === 'https:' ? target.hostname : current.split(':', 1)[0]}: not a host of this platform.`);
+        }
+        // eslint-disable-next-line no-await-in-loop
+        const response = await request(current, { ...options, redirect: 'manual' });
+        const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+        if (!location) {
+            return { response, url: current };
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await response.body?.cancel();
+        current = new URL(location, current).toString();
+    }
+    throw new HttpError(502, `Too many redirects from ${new URL(url).host}.`);
 };
 
 /** Turns a failed response into an error without echoing request headers or credentials. */
