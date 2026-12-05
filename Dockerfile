@@ -27,5 +27,6 @@ COPY src ./src
 USER bun
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["bun", "-e", "fetch(`http://127.0.0.1:${process.env.PORT}/healthz`).then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-# xvfb-run gives the process a DISPLAY, so the browser runs headed on a virtual screen
-CMD ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1280x900x24", "bun", "src/index.ts"]
+# A virtual screen so the browser runs headed (xvfb-run hangs as PID 1, so Xvfb is started by hand)
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+CMD ["/usr/local/bin/entrypoint.sh"]
