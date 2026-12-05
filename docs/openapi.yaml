@@ -165,13 +165,15 @@ paths:
       tags: [Session]
       summary: Log in to X with username and password, returning a fresh session
       description: |
-        Logs in through X's web login page (headless Chromium) with `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`,
-        answering the 2FA challenge with `TWITTER_TOTP_SECRET` (base32) when X asks for it. The fresh
-        cookie jar comes back in `X-Gate-Session`. The account's `PROXY_URI` and `TWITTER_USER_AGENT` are
-        used by the browser (a SOCKS proxy with credentials is refused, 400). An email confirmation-code
-        challenge is not supported. 429 = another login for
-        this account was tried less than 60s ago, the gateway is already logging two accounts in, or X
-        (Cloudflare) rate-limits logins from the gateway's IP after too many attempts (the message says how long).
+        Logs in through X's web login page (the real Google Chrome, with a fresh throwaway profile) with
+        `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`, answering the 2FA challenge with
+        `TWITTER_TOTP_SECRET` (base32) when X asks for it and X's identity check with the username (or the email).
+        The fresh cookie jar comes back in `X-Gate-Session`. The account's `PROXY_URI` is used by the browser (a
+        SOCKS proxy with credentials is refused, 400); `TWITTER_USER_AGENT` is not: the login runs with Chrome's own
+        identity. An email confirmation-code or phone challenge is not supported. When every browser of the
+        gateway's pool is busy the request waits for a free one. 429 = another login for this account is running or
+        was tried less than 60s ago, no browser freed up in time, or X (Cloudflare) rate-limits logins from the
+        gateway's IP after too many attempts (the message says how long).
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
       requestBody:
         required: true

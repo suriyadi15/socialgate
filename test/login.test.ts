@@ -4,9 +4,9 @@ import { createApp } from '../src/app';
 import { clearCache } from '../src/cache';
 import { parseConfigHeader, runWithEnv } from '../src/context';
 import { HttpError } from '../src/errors';
-import { launchChromium, proxySettings, setBrowserLauncher } from '../src/browser';
-import type { BrowserCookie, BrowserOptions, LoginPage } from '../src/browser';
-import { resetLoginGuards, loginTwitter } from '../src/platforms/twitter-login';
+import { launchChrome, proxySettings, resetBrowserPool, setBrowserLauncher } from '../src/browser';
+import type { BrowserCookie, BrowserOptions, BrowserPage } from '../src/browser';
+import { rateLimitOf, refusedLoginCall, resetLoginGuards, loginTwitter } from '../src/platforms/twitter-login';
 import { base32Decode, totpNow } from '../src/totp';
 
 const app = createApp('k');
@@ -49,7 +49,9 @@ describe('POST /twitter/login', () => {
     afterEach(() => {
         clearCache();
         resetLoginGuards();
-        setBrowserLauncher(launchChromium);
+        resetBrowserPool();
+        setBrowserLauncher(launchChrome);
+        delete process.env.BROWSER_POOL;
     });
 
     const sessionCookies: BrowserCookie[] = [
@@ -64,25 +66,30 @@ describe('POST /twitter/login', () => {
      * timeout). Records the launch options, every typed value and whether the browser was closed.
      */
     const fakeBrowser = (shows: (string | undefined)[], cookies: BrowserCookie[] = sessionCookies, alert = '', limited?: number) => {
-        const seen = { launches: [] as BrowserOptions[], typed: [] as [string, string][], presses: 0, closed: 0, gotos: [] as string[] };
+        const seen = { launches: [] as BrowserOptions[], typed: [] as [string, string][], clicks: [] as string[], presses: 0, wanders: 0, closed: 0, gotos: [] as string[] };
         let index = 0;
         setBrowserLauncher(async (options) => {
             seen.launches.push(options);
-            const page: LoginPage = {
+            const page: BrowserPage = {
                 goto: async (url) => void seen.gotos.push(url),
                 fill: async (selectors, value) => void seen.typed.push([selectors[0]!, value]),
-                click: async () => true,
+                click: async (selectors) => (seen.clicks.push(selectors[0]!), true),
                 press: async () => void seen.presses++,
+                submit: async () => void seen.presses++, // a step submitted (button or Enter)
                 pause: async () => undefined,
+                wander: async () => void seen.wanders++,
                 waitForAny: async (targets, { url }) => {
-                    if ('button' in targets) {
-                        return 'button'; // the submit buttons are always there, outside the script
-                    }
                     const shown = shows[index++];
                     return shown === 'url' ? (url ? 'url' : undefined) : shown !== undefined && shown in targets ? shown : undefined;
                 },
-                alertText: async () => alert,
-                rateLimited: () => limited,
+                text: async () => alert,
+                // X's login API answered 429 with this Retry-After
+                onResponse: (listener) => {
+                    if (limited !== undefined) {
+                        listener({ url: 'https://api.x.com/1.1/onboarding/task.json', method: 'POST', resourceType: 'fetch', status: 429, headers: { 'retry-after': String(limited) } });
+                    }
+                },
+                onRequestFailed: () => undefined,
                 cookies: async () => cookies,
                 close: async () => void seen.closed++,
             };
@@ -144,11 +151,56 @@ describe('POST /twitter/login', () => {
         expect(text).not.toContain('secret1');
         expect(seen.closed).toBe(1); // the browser is closed on failure too
     });
-    test('the recorded two-step form: Enter after the username brings the password', async () => {
+    test('the two-step form: Continue after the username brings the password', async () => {
         const seen = fakeBrowser(['username', undefined, 'password', 'url']);
         expect((await login()).status).toBe(200);
         expect(seen.typed.map(([, value]) => value)).toEqual(['jack', 'secret1']);
-        expect(seen.presses).toBe(2); // Enter after the username and after the password, as in the recording
+        expect(seen.presses).toBe(2); // Continue after the username and after the password
+    });
+    test('the form checkbox is clicked before the username is typed', async () => {
+        const seen = fakeBrowser(['username', 'password', 'url']);
+        expect((await login()).status).toBe(200);
+        expect(seen.clicks).toEqual(['label > div']);
+    });
+    test('an identity check after the password is answered with the username, then the code', async () => {
+        const seen = fakeBrowser(['username', 'password', 'identity', 'code', 'url']);
+        expect((await login()).status).toBe(200);
+        expect(seen.typed.map(([field, value]) => [field, /^\d{6}$/.test(value) ? 'code' : value])).toEqual([
+            ['#jf-input-username_or_email', 'jack'],
+            ['#jf-input-password', 'secret1'],
+            ['input[data-testid="ocf_enter_text_text_input"]', 'jack'],
+            ['input[autocomplete="one-time-code"]', 'code'],
+        ]);
+    });
+    test('an identity check before the password is answered too', async () => {
+        const seen = fakeBrowser(['username', undefined, 'identity', 'password', 'url']);
+        expect((await login()).status).toBe(200);
+        expect(seen.typed.map(([, value]) => value)).toEqual(['jack', 'jack', 'secret1']);
+    });
+    test('an identity check that asks for the email gets the email', async () => {
+        const seen = fakeBrowser(['username', 'password', 'identity', 'url'], sessionCookies, 'Enter your email address');
+        expect((await login({ ...credentials, TWITTER_EMAIL: 'jack@example.com' })).status).toBe(200);
+        expect(seen.typed.map(([, value]) => value)).toEqual(['jack', 'secret1', 'jack@example.com']);
+    });
+    test('503 when the identity answer is refused', async () => {
+        const seen = fakeBrowser(['username', 'password', 'identity', undefined], sessionCookies, 'Enter your phone number');
+        expect((await login()).status).toBe(503);
+        expect(seen.typed).toHaveLength(3);
+    });
+    test('the cursor moves about before each credential is typed', async () => {
+        const seen = fakeBrowser(['username', 'password', 'code', 'url']);
+        expect((await login()).status).toBe(200);
+        expect(seen.wanders).toBe(3); // before the username, the password and the code
+    });
+    test("429, not a wrong credential, when X says it limited the login", async () => {
+        const seen = fakeBrowser(['username', undefined, undefined], sessionCookies, 'We’ve temporarily limited your login. Please try again later.');
+        const response = await login();
+        expect(response.status).toBe(429);
+        expect(await message(response)).toContain('temporarily limited');
+        expect(seen.typed).toHaveLength(1); // the password is never typed
+        // X's limit is per account, not this IP's: another account may still try
+        fakeBrowser(['username', 'password', 'url']);
+        expect((await login({ ...credentials, TWITTER_USERNAME: 'other' })).status).toBe(200);
     });
     test('503 when X shows another challenge after the username', async () => {
         const seen = fakeBrowser(['username', undefined, undefined]);
@@ -177,17 +229,37 @@ describe('POST /twitter/login', () => {
         await login();
         expect((await login()).status).toBe(429);
     });
-    test('429 when too many logins run at once', async () => {
+    test('429 when the same account is already logging in', async () => {
         let release: () => void = () => {};
         const gateOpen = new Promise<void>((resolve) => (release = resolve));
         setBrowserLauncher(async () => {
             await gateOpen;
             throw new HttpError(502, 'stop');
         });
-        const running = [login({ ...credentials, TWITTER_USERNAME: 'a' }), login({ ...credentials, TWITTER_USERNAME: 'b' })];
-        expect((await login({ ...credentials, TWITTER_USERNAME: 'c' })).status).toBe(429);
+        const running = login();
+        const again = await login();
+        expect(again.status).toBe(429);
+        expect(await message(again)).toContain('already running');
         release();
-        await Promise.all(running);
+        expect((await running).status).toBe(502);
+    });
+    test('a login waits for a free browser instead of being refused', async () => {
+        process.env.BROWSER_POOL = '1';
+        const seen = fakeBrowser(['username', 'password', 'url', 'username', 'password', 'url']);
+        const [a, b] = await Promise.all([login({ ...credentials, TWITTER_USERNAME: 'a' }), login({ ...credentials, TWITTER_USERNAME: 'b' })]);
+        expect([a.status, b.status]).toEqual([200, 200]);
+        expect(seen.launches).toHaveLength(2);
+        expect(seen.closed).toBe(2);
+    });
+    test('a login that waited types nothing when X rate-limited the IP meanwhile', async () => {
+        process.env.BROWSER_POOL = '1';
+        const seen = fakeBrowser(['username', undefined, undefined], sessionCookies, 'Something went wrong. Please try again.', 1189);
+        const [a, b] = await Promise.all([login({ ...credentials, TWITTER_USERNAME: 'a' }), login({ ...credentials, TWITTER_USERNAME: 'b' })]);
+        expect([a.status, b.status]).toEqual([429, 429]);
+        expect(seen.launches).toHaveLength(2);
+        expect(seen.gotos).toHaveLength(1); // the second browser never opened X
+        expect(seen.typed).toHaveLength(1);
+        expect(seen.closed).toBe(2);
     });
     test('the unit is usable directly and reports the account', async () => {
         const seen = fakeBrowser(['username', 'password', 'url'], [
@@ -209,17 +281,10 @@ describe('POST /twitter/login', () => {
             delete process.env.TWITTER_TOTP_SECRET;
         }
     });
-    test('the account proxy and user agent go to the browser', async () => {
+    test('the account proxy goes to the browser, the account user agent does not', async () => {
         const seen = fakeBrowser(['username', 'password', 'url']);
         await runWithEnv({ ...credentials, TWITTER_USER_AGENT: 'UA/aku', PROXY_URI: 'http://u:p@h:1' }, () => loginTwitter());
-        expect(seen.launches[0]).toEqual({ proxy: 'http://u:p@h:1', userAgent: 'UA/aku', profile: 'jack' });
-    });
-    test('a still-alive profile session returns without typing anything', async () => {
-        const seen = fakeBrowser(['url']);
-        const response = await login();
-        expect(response.status).toBe(200);
-        expect(seen.typed).toHaveLength(0); // no credential typed: the session cookies are simply read
-        expect(seen.gotos[0]).toBe('https://x.com/');
+        expect(seen.launches[0]).toEqual({ proxy: 'http://u:p@h:1' });
     });
 });
 
@@ -235,5 +300,25 @@ describe('browser proxy settings', () => {
     });
     test('no proxy, no setting', () => {
         expect(proxySettings(undefined)).toBeUndefined();
+    });
+});
+
+describe('browser rate limit', () => {
+    test('a 429 from X uses its Retry-After, else 15 minutes', () => {
+        expect(rateLimitOf('https://api.x.com/1.1/onboarding/task.json', 429, '120')).toBe(120);
+        expect(rateLimitOf('https://x.com/i/api/x', 429, undefined)).toBe(900);
+    });
+    test('other statuses and other hosts are not a rate limit', () => {
+        expect(rateLimitOf('https://api.x.com/x', 403, '120')).toBeUndefined();
+        expect(rateLimitOf('https://example.com/x', 429, '120')).toBeUndefined();
+        expect(rateLimitOf('https://x.com.evil.test/x', 429, '120')).toBeUndefined();
+    });
+    test('a failed begin_login call counts, an aborted one or another call does not', () => {
+        expect(refusedLoginCall('https://api.x.com/1.1/onboarding/begin_login', 'NS_ERROR_DOM_BAD_URI')).toBe(true);
+        expect(refusedLoginCall('https://api.x.com/1.1/onboarding/begin_login', 'NS_BINDING_ABORTED')).toBe(false);
+        expect(refusedLoginCall('https://api.x.com/1.1/onboarding/begin_login', 'net::ERR_ABORTED')).toBe(false);
+        expect(refusedLoginCall('https://api.x.com/1.1/onboarding/begin_login', 'net::ERR_FAILED')).toBe(true);
+        expect(refusedLoginCall('https://abs.twimg.com/begin_login.js', 'NS_ERROR_FAILURE')).toBe(false);
+        expect(refusedLoginCall('https://x.com/i/api/graphql/x', 'NS_ERROR_FAILURE')).toBe(false);
     });
 });
