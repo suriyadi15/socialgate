@@ -77,6 +77,8 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 | `/instagram/stories/:user`     | `INSTAGRAM_COOKIE`                                  | Current stories of a user                 |
 | `/instagram/highlights/:user`  | `INSTAGRAM_COOKIE`                                  | Highlighted stories of a user             |
 | `/instagram/tags/:tag`         | `INSTAGRAM_COOKIE`                                  | Top posts of a hashtag, without the `#`   |
+| `/instagram/p/:code`, `/instagram/reel/:code` | optional `INSTAGRAM_COOKIE` (needed for private) | One post or reel: caption, author, time, media |
+| `/instagram/read?url=`         | optional `INSTAGRAM_COOKIE` (needed for private)    | The same, from its link: `instagram.com/p/<code>`, `/reel/<code>`, `/reels/<code>`, `/tv/<code>` (also after `/<user>/`) |
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
@@ -107,11 +109,18 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 | `/facebook/photos/:id` | optional `FACEBOOK_COOKIE`                                        | Photos of a page or profile          |
 | `/facebook/search/:keyword` | `FACEBOOK_COOKIE`                                          | Posts matching a keyword, newest first |
 | `/facebook/reels/:id`  | optional `FACEBOOK_COOKIE`                                        | Reels of a page or profile           |
+| `/facebook/read?url=`  | optional `FACEBOOK_COOKIE` (needed for posts only a login may see) | One post from its link: text, author, time, image |
+
+`/facebook/read` and `/instagram/read` take the link of one post and answer a feed of that one item. Facebook links: `/<page>/posts/<id or pfbid>`, `permalink.php?story_fbid=&id=`, `story.php?story_fbid=&id=`, `watch?v=`, `/reel/<id>`, `/<page>/videos/<id>`, `photo?fbid=`, `/groups/<group>/posts|permalink/<id>`, `/share/p|r|v/<token>` and `fb.watch/<token>` on `facebook.com` (`www.`, `web.`, `m.`, `mbasic.`), `fb.com` and `fb.watch`. Any other host or link is `400` before anything is fetched, tracking parameters are dropped, and redirects are followed only while they stay on those hosts (the regional `web.facebook.com`, the target of a `fb.watch` or `/share/` link); a redirect anywhere else is `400`. A login wall is `503` (send the cookie), a post the page does not show is `404` with a cookie and `503` without. The text comes from the data the post page embeds, else from its `og:` tags. Instagram reads the page of the shortcode (and with a cookie the media API when the page does not carry it).
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
      -H 'X-Gate-Config: {"FACEBOOK_COOKIE":"c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1"}' \
      'http://localhost:3000/facebook/group/613870175328566'
+
+curl -H 'Authorization: Bearer replace-with-a-long-random-string' -G \
+     --data-urlencode 'url=https://www.facebook.com/NASA/posts/pfbid02ukdz3ynYMM3xkYupKASQGyN8AQrUgMTNcZbZDAKYiA4hthB2ixHfr9hGzCuE4F9cl' \
+     'http://localhost:3000/facebook/read'
 ```
 
 ### TikTok
