@@ -235,6 +235,26 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
 | Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` | not supported |
 | TikTok | not supported | not supported | not supported | `GET /tiktok/session` | not supported |
 
+Reporting a post or an account: see [Report](#report) (X for now).
+
+### Report
+
+`POST /twitter/report` starts a report of a tweet or an account and `POST /twitter/report/next` answers the question the platform asks. The gateway only relays X's own report flow, so the questions and options are X's, and nothing is stored: what the next call needs travels in `state`.
+
+```bash
+# 1. start: a tweet (URL or id) or an account (@name or profile URL); `kind` ("post" or "account") overrides the guess
+curl -X POST http://localhost:3000/twitter/report -H 'Authorization: Bearer change-me' \
+  -H 'X-Gate-Config: {"TWITTER_AUTH_TOKEN":"..."}' -d '{"target":"https://x.com/jack/status/20"}'
+# {"state":"...","step":{"id":"single-selection","type":"single","title":"What are you reporting?","options":[{"id":"SpamSimpleOption","label":"Spam"},...]}}
+
+# 2. answer with the state of the last answer; repeat until {"done":true,"message":"..."}
+curl -X POST http://localhost:3000/twitter/report/next ... -d '{"state":"...","choices":["SpamSimpleOption"]}'
+```
+
+- A step has `type`: `single` (pick exactly one id of `options`), `multi` (one or more), `text` (send `text`) or `info` (nothing to choose, send `choices: []` to go on).
+- **A choice can already submit the report.** On X the category screen of a tweet report ends the flow after one choice (Spam, Hate/Abuse, ...), so treat every `/report/next` as a write. The first call only reads, and `done: true` means X accepted the report.
+- Never cached, never retried; an old or foreign `state` is `400`. Errors map like the other write routes (`503` credential refused, `429` limited, `404` tweet or account not found).
+
 ### Request bodies
 
 Threads, Facebook and Instagram share one body (JSON):

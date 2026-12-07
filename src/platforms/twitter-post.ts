@@ -77,7 +77,7 @@ type Call = {
 };
 
 /** A call to the web API as the logged-in account. A 404 that comes with a transaction id is retried once with fresh keys. */
-const twitterCall = async (url: string, call: Call = {}, refreshTransactionId = false, csrfRetried = false): Promise<Response> => {
+export const twitterCall = async (url: string, call: Call = {}, refreshTransactionId = false, csrfRetried = false): Promise<Response> => {
     const cookies = await getCookies(call.refreshCookies);
     const method = call.method ?? 'GET';
     const transactionId = call.transactionPath ? await getTransactionId(method, call.transactionPath, refreshTransactionId) : undefined;

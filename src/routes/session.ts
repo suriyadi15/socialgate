@@ -9,6 +9,8 @@ import { getSession as getTwitterSession } from '../platforms/twitter-post';
 import { deleteTweet, getMe, postTweet } from '../platforms/twitter-post';
 import { loginTwitter } from '../platforms/twitter-login';
 import { badRequest } from '../errors';
+import { asReportNext, asReportStart } from '../report';
+import { nextReportTwitter, startReportTwitter } from '../platforms/twitter-report';
 import type { MediaInput, TweetInput } from '../platforms/twitter-post';
 import type { ActionRoutes } from './types';
 
@@ -70,6 +72,8 @@ export const actions: Record<string, ActionRoutes> = {
         '/me': { GET: () => getMe() },
         '/tweet': { POST: ({ body }) => postTweet(asTweetInput(body)) },
         '/tweet/:id': { DELETE: ({ params }) => deleteTweet(params.id) },
+        '/report': { POST: ({ body }) => startReportTwitter(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportTwitter(asReportNext(body)) },
     },
     instagram: {
         '/session': { GET: () => getInstagramSession() },

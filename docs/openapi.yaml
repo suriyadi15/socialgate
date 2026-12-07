@@ -128,6 +128,33 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Posted' }
         default: { $ref: '#/components/responses/Error' }
+  /twitter/report:
+    post:
+      tags: [X]
+      summary: Start a report of a tweet or an account
+      description: Opens X's own report flow and answers its first question. Careful, on X a single category choice can already submit the report.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportStart' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
+  /twitter/report/next:
+    post:
+      tags: [X]
+      summary: Answer a step of a report
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportNext' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
   /twitter/tweet/{id}:
     delete:
       tags: [X]
@@ -463,6 +490,42 @@ components:
       properties:
         id: { type: string, description: Pass it to the matching DELETE route }
         url: { type: string }
+    ReportStart:
+      type: object
+      required: [target]
+      properties:
+        target: { type: string, description: 'Tweet URL or id, or an account (@name or profile URL)' }
+        kind: { type: string, enum: [post, account], description: 'Default: a post when the target has a tweet id, else an account' }
+    ReportNext:
+      type: object
+      required: [state]
+      properties:
+        state: { type: string, description: 'The state of the last answer' }
+        choices: { type: array, items: { type: string }, description: 'Ids of the chosen options (single: exactly one; info: none)' }
+        text: { type: string, description: 'For a step of type text' }
+    ReportStep:
+      type: object
+      required: [id, type]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [single, multi, text, info] }
+        title: { type: string }
+        subtitle: { type: string }
+        progress: { type: integer }
+        options:
+          type: array
+          items:
+            type: object
+            required: [id, label]
+            properties: { id: { type: string }, label: { type: string }, description: { type: string } }
+    ReportAnswer:
+      oneOf:
+        - type: object
+          required: [state, step]
+          properties: { state: { type: string }, step: { $ref: '#/components/schemas/ReportStep' } }
+        - type: object
+          required: [done]
+          properties: { done: { type: boolean, const: true }, message: { type: string } }
     Deleted:
       type: object
       required: [id, deleted]
@@ -485,6 +548,13 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Posted' }
+    Report:
+      description: The next step of the report, or its end
+      headers:
+        X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ReportAnswer' }
     Deleted:
       description: Deleted
       headers:
