@@ -13,6 +13,108 @@ servers:
 security:
   - bearer: []
 paths:
+  /twitter/tweet/{id}:
+    get:
+      tags: [X]
+      summary: Get a tweet by id
+      description: |
+        Credential `TWITTER_AUTH_TOKEN` or `TWITTER_COOKIE`. The `id` may also be a post URL (percent-encoded). Cached like the feeds (`Cache-Control: no-cache` skips the cache).
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: "Tweet id or x.com / twitter.com status URL", example: "20" }
+        - { $ref: '#/components/parameters/Raw' }
+      responses:
+        '200':
+          description: The post
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostDetail' }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/post/{id}:
+    get:
+      tags: [Threads]
+      summary: Get a post by shortcode, id or URL
+      description: |
+        No credential. The username is not needed. The `id` may also be a post URL (percent-encoded). Cached like the feeds (`Cache-Control: no-cache` skips the cache).
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: "Shortcode, numeric id or post URL", example: "DgfgliqGxvH" }
+        - { $ref: '#/components/parameters/Raw' }
+      responses:
+        '200':
+          description: The post
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostDetail' }
+        default: { $ref: '#/components/responses/Error' }
+  /instagram/post/{id}:
+    get:
+      tags: [Instagram]
+      summary: Get a post, reel or tv by shortcode, id or URL
+      description: |
+        Public posts need no credential; private ones need `INSTAGRAM_COOKIE`. The `id` may also be a post URL (percent-encoded). Cached like the feeds (`Cache-Control: no-cache` skips the cache).
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: "Shortcode, media id or /p/ /reel/ /tv/ URL", example: "DgdXP7MBPFz" }
+        - { $ref: '#/components/parameters/Raw' }
+      responses:
+        '200':
+          description: The post
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostDetail' }
+        default: { $ref: '#/components/responses/Error' }
+  /facebook/post/{id}:
+    get:
+      tags: [Facebook]
+      summary: Get a post by id or URL (best effort)
+      description: |
+        Usually needs `FACEBOOK_COOKIE`; without it only the Open Graph data of public posts is returned. The `id` may also be a post URL (percent-encoded). Cached like the feeds (`Cache-Control: no-cache` skips the cache).
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: "Post id, pfbid or facebook.com URL", example: "pfbid0abc" }
+        - { $ref: '#/components/parameters/Raw' }
+      responses:
+        '200':
+          description: The post
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostDetail' }
+        default: { $ref: '#/components/responses/Error' }
+  /tiktok/video/{id}:
+    get:
+      tags: [TikTok]
+      summary: Get a video by id or URL
+      description: |
+        No credential. The `id` may also be a post URL (percent-encoded). Cached like the feeds (`Cache-Control: no-cache` skips the cache).
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: "Video id or tiktok.com URL", example: "7106594312292453675" }
+        - { $ref: '#/components/parameters/Raw' }
+      responses:
+        '200':
+          description: The post
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostDetail' }
+        default: { $ref: '#/components/responses/Error' }
+  /youtube/video/{id}:
+    get:
+      tags: [YouTube]
+      summary: Get a video by id or URL
+      description: |
+        No credential. The `id` may also be a post URL (percent-encoded). Cached like the feeds (`Cache-Control: no-cache` skips the cache).
+      parameters:
+        - { $ref: '#/components/parameters/GateConfig' }
+        - { name: id, in: path, required: true, schema: { type: string }, description: "Video id or watch / shorts / youtu.be URL", example: "dQw4w9WgXcQ" }
+        - { $ref: '#/components/parameters/Raw' }
+      responses:
+        '200':
+          description: The post
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostDetail' }
+        default: { $ref: '#/components/responses/Error' }
   /twitter/tweet:
     post:
       tags: [X]
@@ -247,6 +349,7 @@ components:
       scheme: bearer
       description: The `ACCESS_KEY` of the gateway (also accepted as the `key` query parameter)
   parameters:
+    Raw: { name: raw, in: query, required: false, schema: { type: boolean }, description: 'Add the platform object as `raw`' }
     GateConfig:
       name: X-Gate-Config
       in: header
@@ -264,6 +367,43 @@ components:
       description: Cookies the platform renewed during the request, same shape as `X-Gate-Config`. Store and send them next time.
       schema: { type: string }
   schemas:
+    PostDetail:
+      type: object
+      required: [platform, id, url, text, author, media, metrics]
+      properties:
+        platform: { type: string, enum: [twitter, threads, instagram, facebook, tiktok, youtube] }
+        id: { type: string }
+        url: { type: string }
+        type: { type: string, description: 'tweet, reply, retweet, quote, photo, video, carousel, reel, live, ...' }
+        text: { type: string }
+        html: { type: string, description: Same markup as `content_html` of the feeds }
+        createdAt: { type: string, format: date-time }
+        author:
+          type: object
+          properties: { id: { type: string }, username: { type: string }, name: { type: string }, avatar: { type: string }, verified: { type: boolean } }
+        media:
+          type: array
+          items:
+            type: object
+            required: [type, url]
+            properties:
+              type: { type: string, enum: [image, video, gif, audio] }
+              url: { type: string }
+              thumbnail: { type: string }
+              width: { type: integer }
+              height: { type: integer }
+              durationInSeconds: { type: number }
+        metrics:
+          type: object
+          description: Only the counters the platform gives
+          properties: { likes: { type: integer }, replies: { type: integer }, reposts: { type: integer }, quotes: { type: integer }, views: { type: integer }, bookmarks: { type: integer }, shares: { type: integer }, saves: { type: integer } }
+        hashtags: { type: array, items: { type: string } }
+        mentions: { type: array, items: { type: string } }
+        links: { type: array, items: { type: string } }
+        replyTo: { type: object, properties: { id: { type: string }, username: { type: string } } }
+        quoted: { $ref: '#/components/schemas/PostDetail' }
+        language: { type: string }
+        raw: { description: 'The platform object as received, only with `?raw=1`' }
     Media:
       type: object
       description: Provide `url`, or `data` with `type`.

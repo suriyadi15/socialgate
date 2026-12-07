@@ -6,7 +6,10 @@ import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { getText, request } from '../http';
+import type { PostDetail, PostMedia } from '../post';
 import { parseDate } from '../time';
+import { idToShortcode } from './shortcode';
+import { threadsTargetId } from './threads-post';
 
 const profileUrl = (user: string) => `https://www.threads.com/@${user}`;
 const threadUrl = (code: string) => `https://www.threads.com/t/${code}`;
@@ -134,20 +137,25 @@ const findNodes = (node: unknown, predicate: (node: any) => boolean, acc: any[] 
     return acc;
 };
 
-/** A post and its replies. */
-export const getPostFeed = async (rawUser: string, id: string): Promise<Feed> => {
-    const user = rawUser.startsWith('@') ? rawUser.slice(1) : rawUser;
-    const url = `${profileUrl(user)}/post/${encodeURIComponent(id)}`;
+const loadPost = async (url: string, code: string) => {
     const $ = load(await getText(url));
     const relay = (predicate: (node: any) => boolean) =>
         $('script[data-sjs]:contains("RelayPrefetchedStreamCache")')
             .toArray()
             .flatMap((script) => findNodes(JSON.parse($(script).text()), predicate));
 
-    const [post] = relay((node) => node.code === id && node.taken_at);
+    const [post] = relay((node) => node.code === code && node.taken_at);
     if (!post) {
-        throw notFound(`Threads post ${id} not found.`);
+        throw notFound(`Threads post ${code} not found.`);
     }
+    return { post, relay };
+};
+
+/** A post and its replies. */
+export const getPostFeed = async (rawUser: string, id: string): Promise<Feed> => {
+    const user = rawUser.startsWith('@') ? rawUser.slice(1) : rawUser;
+    const url = `${profileUrl(user)}/post/${encodeURIComponent(id)}`;
+    const { post, relay } = await loadPost(url, id);
     const replies = relay((node) => node.direct_replies).flatMap((node) => node.direct_replies.edges.flatMap((thread: any) => thread.node.posts.edges.map((edge: any) => edge.node)));
     return {
         title: `@${post.user?.username}: ${post.caption?.text ?? ''}`,
@@ -155,6 +163,47 @@ export const getPostFeed = async (rawUser: string, id: string): Promise<Feed> =>
         icon: post.user?.profile_pic_url,
         items: [post, ...replies].map((p) => toItem(p)),
     };
+};
+
+const mediaOf = (post: Post): PostMedia[] =>
+    (post.carousel_media ?? (hasMedia(post) ? [post] : [])).flatMap((media: Post): PostMedia[] => {
+        const image = (media.image_versions2?.candidates ?? [])[0];
+        const clip = media.video_versions?.[0];
+        if (clip?.url) {
+            return [{ type: 'video', url: clip.url, thumbnail: image?.url, width: media.original_width, height: media.original_height }];
+        }
+        return image?.url ? [{ type: 'image', url: image.url, width: image.width ?? media.original_width, height: image.height ?? media.original_height }] : [];
+    });
+
+const detailOf = (post: Post, includeQuote = true): PostDetail => {
+    const info = post.text_post_app_info ?? {};
+    const embedded = info.share_info?.quoted_post ?? info.share_info?.reposted_post;
+    const text: string = post.caption?.text ?? '';
+    return {
+        platform: 'threads',
+        id: String(post.pk ?? post.id),
+        url: `https://www.threads.com/@${post.user?.username}/post/${post.code}`,
+        type: info.share_info?.reposted_post ? 'repost' : info.share_info?.quoted_post ? 'quote' : info.is_reply ? 'reply' : post.carousel_media ? 'carousel' : post.video_versions ? 'video' : post.image_versions2 ? 'photo' : 'text',
+        text,
+        html: toItem(post).contentHtml,
+        createdAt: parseDate(post.taken_at)?.toISOString(),
+        author: { id: post.user?.pk ?? post.user?.id, username: post.user?.username, name: post.user?.full_name, avatar: post.user?.profile_pic_url, verified: post.user?.is_verified },
+        media: mediaOf(post),
+        metrics: { likes: post.like_count, replies: info.direct_reply_count, reposts: info.repost_count, quotes: info.quote_count, shares: info.reshare_count },
+        hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
+        mentions: [...text.matchAll(/@([\w.]+)/g)].map((m) => m[1]),
+        replyTo: info.reply_to_post_id ? { id: String(info.reply_to_post_id), username: info.reply_to_author?.username } : undefined,
+        quoted: includeQuote && embedded?.code ? detailOf(embedded, false) : undefined,
+        language: post.detected_language,
+        raw: post,
+    };
+};
+
+/** One post by shortcode, numeric id or URL, without the author's username. */
+export const getPostDetail = async (target: string): Promise<PostDetail> => {
+    const code = idToShortcode(threadsTargetId(target));
+    const { post } = await loadPost(`https://www.threads.com/t/${code}`, code);
+    return detailOf(post);
 };
 
 /** Is THREADS_COOKIE (the sessionid cookie of the Instagram login) still a logged-in session? Feeds stay public, this only checks the account. */

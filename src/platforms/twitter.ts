@@ -7,6 +7,7 @@ import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
 import { request } from '../http';
+import type { PostDetail, PostMedia } from '../post';
 
 const baseUrl = 'https://x.com/i/api';
 export const apiUrl = baseUrl;
@@ -639,6 +640,92 @@ export const getTweetFeed = async (id: string, status: string): Promise<Feed> =>
         icon: profile.image,
         items: gatherLegacyFromData(entries, ['homeConversation-', 'conversationthread-']).map((t) => toItem(t)),
     };
+};
+
+/** Plain text of a tweet: links expanded, the media links removed. */
+const plainText = (tweet: any): string => {
+    let text: string = tweet.full_text ?? tweet.text ?? '';
+    for (const url of tweet.entities?.urls ?? []) {
+        text = text.replaceAll(url.url, () => url.expanded_url ?? url.url);
+    }
+    for (const media of tweet.extended_entities?.media ?? tweet.entities?.media ?? []) {
+        text = text.replaceAll(media.url, '');
+    }
+    return text.trim();
+};
+
+const mediaOf = (tweet: any): PostMedia[] =>
+    (tweet.extended_entities?.media ?? []).flatMap((media: any): PostMedia[] => {
+        const size = media.original_info ?? {};
+        if (media.type === 'video' || media.type === 'animated_gif') {
+            const best = (media.video_info?.variants ?? []).filter((v: any) => v.url && v.content_type === 'video/mp4').toSorted((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+            return best ? [{ type: media.type === 'animated_gif' ? 'gif' : 'video', url: best.url, thumbnail: originalImage(media.media_url_https), width: size.width, height: size.height, durationInSeconds: media.video_info?.duration_millis ? media.video_info.duration_millis / 1000 : undefined }] : [];
+        }
+        return [{ type: 'image', url: originalImage(media.media_url_https), width: size.width, height: size.height }];
+    });
+
+export const detailOf = (legacy: any, result?: any, includeQuote = true): PostDetail => {
+    if (legacy.retweeted_status) {
+        // The id asked for is the retweet itself: its own id, account and time, the original post goes in `quoted`
+        const { retweeted_status: original, ...own } = legacy;
+        const screenName = own.user?.screen_name;
+        return {
+            platform: 'twitter',
+            id: own.id_str,
+            url: `https://x.com/${screenName ?? 'i'}/status/${own.id_str}`,
+            type: 'retweet',
+            text: '',
+            createdAt: parseTwitterDate(own.created_at)?.toISOString(),
+            author: { id: own.user_id_str, username: screenName, name: own.user?.name, avatar: own.user?.profile_image_url_https },
+            media: [],
+            metrics: {},
+            quoted: detailOf(original, undefined, includeQuote),
+            raw: result ?? legacy,
+        };
+    }
+    const tweet = legacy;
+    const user = tweet.user ?? {};
+    const quote = includeQuote && tweet.quoted_status?.user ? tweet.quoted_status : undefined;
+    const screenName: string | undefined = user.screen_name;
+    const id: string = tweet.id_str;
+    const userResult = (result?.core?.user_results?.result ?? {}) as any;
+    return {
+        platform: 'twitter',
+        id,
+        url: `https://x.com/${screenName ?? 'i'}/status/${id}`,
+        type: tweet.in_reply_to_status_id_str ? 'reply' : quote ? 'quote' : 'tweet',
+        text: plainText(tweet),
+        html: toItem(legacy).contentHtml,
+        createdAt: parseTwitterDate(tweet.created_at)?.toISOString(),
+        author: { id: tweet.user_id_str, username: screenName, name: user.name, avatar: user.profile_image_url_https, verified: userResult.is_blue_verified ?? userResult.verification?.verified },
+        media: mediaOf(tweet),
+        metrics: { likes: tweet.favorite_count, replies: tweet.reply_count, reposts: tweet.retweet_count, quotes: tweet.quote_count, bookmarks: tweet.bookmark_count, views: Number(result?.views?.count) || undefined },
+        hashtags: (tweet.entities?.hashtags ?? []).map((h: any) => h.text),
+        mentions: (tweet.entities?.user_mentions ?? []).map((m: any) => m.screen_name),
+        links: (tweet.entities?.urls ?? []).map((u: any) => u.expanded_url).filter(Boolean),
+        replyTo: tweet.in_reply_to_status_id_str ? { id: tweet.in_reply_to_status_id_str, username: tweet.in_reply_to_screen_name } : undefined,
+        quoted: quote ? detailOf(quote, undefined, false) : undefined,
+        language: tweet.lang,
+        raw: result ?? legacy,
+    };
+};
+
+/** One tweet by numeric id, no username needed. */
+export const getTweetDetail = async (id: string): Promise<PostDetail> => {
+    const entries = await timelineEntries(
+        'TweetDetail',
+        undefined,
+        { focalTweetId: id, with_rux_injections: false, includePromotedContent: true, withCommunity: true, withQuickPromoteEligibilityTweetFields: true, withBirdwatchNotes: true, withVoice: true, withV2Timeline: true },
+        ['threaded_conversation_with_injections_v2']
+    );
+    const entry = entries.find((e: any) => e.entryId === `tweet-${id}`);
+    let result = entry?.content?.itemContent?.tweet_results?.result;
+    result = result?.tweet ?? result;
+    const [legacy] = entry ? gatherLegacyFromData([entry]) : [];
+    if (!legacy) {
+        throw notFound(`Tweet ${id} not found, or it is not visible to this account${result?.__typename === 'TweetTombstone' ? ' (deleted or restricted)' : ''}.`);
+    }
+    return detailOf(legacy, result);
 };
 
 const mediaTimeline = async (operation: 'UserMedia' | 'Likes', id: string, variables: Params, options: Options) => {

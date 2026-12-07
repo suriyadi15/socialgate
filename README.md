@@ -44,6 +44,8 @@ curl -H 'Authorization: Bearer change-me' \
 
 Every route answers JSON Feed 1.1. `limit`, `Cache-Control: no-cache` and the credentials work the same on all of them. The query options of a route are listed in its table, for the rest of RSSHub's `:routeParams` (display tweaks such as `showAuthorInTitle`) there is no equivalent.
 
+Single posts by id: see [Post details](#post-details).
+
 Platforms: [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
 
 ### X / Twitter
@@ -150,6 +152,43 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 ```
 
 Errors are `{"error":{"message":"..."}}`: 400 bad parameter or header, 401 wrong key, 404 not found, 429 platform rate limit, 502 platform failure, 503 credential missing/expired/blocked.
+
+## Post details
+
+One post by its id, with the same JSON shape on every platform (not JSON Feed): text, author, media, counters. The `id` is the id of the platform or a post URL (percent-encoded in the path); the username is not needed. Cached like the feeds (`CACHE_TTL`, `Cache-Control: no-cache` skips it), same credentials and `X-Gate-Config`.
+
+| Route | `:id` | Credential |
+| --- | --- | --- |
+| `/twitter/tweet/:id` | tweet id or x.com URL | `TWITTER_AUTH_TOKEN` |
+| `/threads/post/:id` | shortcode, numeric id or URL | none |
+| `/instagram/post/:id` | shortcode, media id or `/p/` `/reel/` `/tv/` URL | optional `INSTAGRAM_COOKIE` (private posts) |
+| `/facebook/post/:id` | post id, `pfbid…` or URL | `FACEBOOK_COOKIE` (needed for most posts) |
+| `/tiktok/video/:id` | video id or URL (`vm.tiktok.com` short links are not followed) | none |
+| `/youtube/video/:id` | video id or watch / shorts / `youtu.be` URL | none |
+
+```bash
+curl -H 'Authorization: Bearer change-me' 'http://localhost:3000/threads/post/DgfgliqGxvH'
+curl -H 'Authorization: Bearer change-me' 'http://localhost:3000/youtube/video/https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ?raw=1'
+```
+
+```json
+{
+  "platform": "tiktok", "id": "7106594312292453675", "url": "https://www.tiktok.com/@tiktok/video/7106594312292453675",
+  "type": "video", "text": "how many frogs did you find? ...", "createdAt": "2022-06-07T20:15:29.000Z",
+  "author": { "id": "107955", "username": "tiktok", "name": "TikTok", "verified": true },
+  "media": [{ "type": "video", "url": "https://…", "thumbnail": "https://…", "width": 576, "height": 1024, "durationInSeconds": 24 }],
+  "metrics": { "likes": 98900, "replies": 1277, "shares": 520, "views": 599000, "saves": 59203 },
+  "hashtags": ["minecraft"]
+}
+```
+
+- Fields the platform does not give are left out (`metrics` only holds the counters that exist). Also possible: `html`, `links`, `replyTo`, `quoted` (the quoted or reposted post, same shape), `language`.
+- `?raw=1` adds the platform object as `raw`, for when a field is missing from the normalized shape.
+- Errors as elsewhere: `400` bad id or URL, `404` not found or not visible, `503` credential needed or refused.
+- Verified against the live platforms: X (tweets with text, photo, video, quote and retweet), Threads, Instagram (public), TikTok, YouTube, Facebook (text posts, reels and videos of a page, with a cookie, no proxy). Not tried yet: Facebook photo posts and groups, Instagram with a cookie, private posts.
+- Facebook has no stable post page for a bare id, so the page is read like a browser. Counts in the page are rounded and localized (`8,8 rb`), so `likes` of a popular post is approximate. When no post data is found, only the Open Graph tags are returned.
+- A retweet answers with its own id, account and time, and the retweeted post in `quoted` (the top-level `text`, `media` and `metrics` are empty).
+- YouTube: no like count or publish date (the player data does not carry them), `createdAt` is only set for streams.
 
 ## Write API
 

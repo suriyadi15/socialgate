@@ -1,11 +1,17 @@
 // Ported from RSSHub lib/routes/facebook/page.ts and utils.ts (page timeline)
 import { randomBytes } from 'node:crypto';
 
+import { load } from 'cheerio';
+
 import { tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
 import { getText, request } from '../http';
+import { escapeHtml } from '../html';
+import type { PostDetail } from '../post';
+import { toNumber } from '../post';
+import { facebookTargetId } from './facebook-post';
 import { parseDate } from '../time';
 
 const baseUrl = 'https://www.facebook.com';
@@ -437,6 +443,171 @@ export const getSearchFeed = async (keyword: string): Promise<Feed> => {
         15
     );
     return { title: `${keyword} - Facebook Search`, url: `${baseUrl}/search/posts/?q=${encodeURIComponent(keyword)}`, items: storiesToItems(stories) };
+};
+
+const findDeep = (value: any, predicate: (key: string, value: any) => boolean): any => {
+    if (!value || typeof value !== 'object') {
+        return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+        if (predicate(key, child)) {
+            return child;
+        }
+        const found = findDeep(child, predicate);
+        if (found !== undefined) {
+            return found;
+        }
+    }
+};
+
+/** "1.2K", "3,4 rb", "15" to a number; undefined when the text is not a count. */
+export const parseCount = (value: unknown): number | undefined => {
+    if (typeof value === 'number') {
+        return Number.isFinite(value) ? value : undefined;
+    }
+    const match = /^([\d.,]+)\s*([KMB]|rb|jt)?$/i.exec(String(value ?? '').trim());
+    if (!match) {
+        return undefined;
+    }
+    const factor = { k: 1e3, rb: 1e3, m: 1e6, jt: 1e6, b: 1e9 }[match[2]?.toLowerCase() ?? ''] ?? 1;
+    const number = Number(match[2] ? match[1].replace(',', '.') : match[1].replaceAll(/[.,]/g, ''));
+    return Number.isFinite(number) ? Math.round(number * factor) : undefined;
+};
+
+/** Every object inside the JSON payloads Facebook embeds in the page (Relay prefetched data). */
+export const relayNodes = ($: ReturnType<typeof load>): any[] => {
+    const nodes: any[] = [];
+    const stack: any[] = [];
+    for (const script of $('script[type="application/json"]').toArray()) {
+        try {
+            stack.push(JSON.parse($(script).text()));
+        } catch {
+            // not JSON
+        }
+    }
+    while (stack.length > 0) {
+        const value = stack.pop();
+        if (value && typeof value === 'object') {
+            if (!Array.isArray(value)) {
+                nodes.push(value);
+            }
+            stack.push(...Object.values(value));
+        }
+    }
+    return nodes;
+};
+
+/** A reel or video page: story, video, owner and counters sit in separate payloads, tied together by ids. */
+export const detailFromRelay = (nodes: any[], id: string, url: string, og: (name: string) => string | undefined): PostDetail | undefined => {
+    const stories = nodes.filter((n) => n.post_id && n.creation_time);
+    const story = stories.find((n) => n.video?.id === id || n.post_id === id) ?? stories[0];
+    const videos = nodes.filter((n) => n.browser_native_hd_url || n.browser_native_sd_url);
+    const video = videos.find((n) => n.id === id) ?? videos[0];
+    if (!story && !video) {
+        return undefined;
+    }
+    const videoId: string = video?.id ?? story?.video?.id ?? id;
+    const ownerId: string | undefined = story?.video?.owner?.id ?? story?.actors?.[0]?.id;
+    const owner = nodes.find((n) => n.id === ownerId && n.name && n.url) ?? nodes.find((n) => n.id === ownerId && n.name) ?? story?.actors?.[0] ?? {};
+    const feedbackId: string | undefined = story?.feedback?.id;
+    const comments = nodes.find((n) => n.total_comment_count !== undefined && (!feedbackId || n.id === feedbackId)) ?? nodes.find((n) => n.total_comment_count !== undefined);
+    const reactions = nodes.find((n) => n.likers && (!feedbackId || n.id === feedbackId)) ?? nodes.find((n) => n.likers);
+    const thumbnail: string | undefined = nodes.find((n) => n.preferred_thumbnail?.image?.uri)?.preferred_thumbnail.image.uri ?? nodes.find((n) => n.thumbnailImage?.uri)?.thumbnailImage.uri;
+    const duration = nodes.find((n) => n.id === videoId && typeof n.length_in_second === 'number')?.length_in_second ?? nodes.find((n) => n.id === videoId && typeof n.playable_duration_in_ms === 'number')?.playable_duration_in_ms / 1000;
+    const text: string = story?.message?.text ?? og('description') ?? '';
+    const videoUrl: string | undefined = video?.browser_native_hd_url ?? video?.browser_native_sd_url;
+    return {
+        platform: 'facebook',
+        id: videoId,
+        url: og('url') ?? url,
+        type: /\/reel\//.test(url) ? 'reel' : 'video',
+        text,
+        html: text ? `<p>${escapeHtml(text).replaceAll('\n', '<br>')}</p>` : undefined,
+        createdAt: story?.creation_time ? parseDate(story.creation_time)?.toISOString() : undefined,
+        author: { id: owner.id ?? ownerId, name: owner.name, username: owner.url?.match(/facebook\.com\/([\w.]+)/)?.[1], verified: owner.is_verified },
+        media: videoUrl ? [{ type: 'video', url: videoUrl, thumbnail, durationInSeconds: duration }] : [],
+        metrics: { likes: toNumber(reactions?.likers?.count ?? reactions?.unified_reactors?.count), replies: toNumber(comments?.total_comment_count), shares: parseCount(comments?.share_count_reduced) },
+        raw: { story, video, owner, feedback: comments },
+    };
+};
+
+/**
+ * One post by id, `pfbid…` or URL. Best effort: Facebook has no stable page for a bare id, so the post page is read the way
+ * a browser would. Most posts need FACEBOOK_COOKIE; without it only the Open Graph tags of public posts are available.
+ */
+export const getPostDetail = async (target: string): Promise<PostDetail> => {
+    const id = facebookTargetId(target);
+    const cookie = getEnv('FACEBOOK_COOKIE');
+    const url = /^https?:\/\//.test(target) ? target : `${baseUrl}/${id}`;
+    const response = await request(url, { headers: cookie ? { cookie } : {} });
+    if (response.status === 404) {
+        throw notFound(`Facebook post ${id} not found.`);
+    }
+    const html = await response.text();
+    const $ = load(html);
+    const final = new URL(response.url || url).pathname;
+    if (/^\/(?:login|checkpoint)/.test(final)) {
+        throw needsCredential(cookie ? 'Facebook refused FACEBOOK_COOKIE, it is expired or blocked.' : 'Facebook asked for a login, send FACEBOOK_COOKIE.');
+    }
+    const stories: any[] = [];
+    for (const script of $('script[data-sjs]').toArray()) {
+        const text = $(script).text();
+        if (text.includes('"__typename":"Story"')) {
+            try {
+                collectStories(JSON.parse(text), stories);
+            } catch {
+                // another kind of payload
+            }
+        }
+    }
+    const story = stories.find((node) => node.post_id === id || node.id === id || node.permalink_url?.includes(id)) ?? stories.find((node) => node.comet_sections?.content?.story);
+    const og = (name: string) => $(`meta[property="og:${name}"]`).attr('content');
+    if (!story) {
+        const relay = detailFromRelay(relayNodes($), id, url, og);
+        if (relay) {
+            return relay;
+        }
+        if (!og('title') && !og('description')) {
+            throw cookie ? notFound(`Facebook post ${id} not found, or it is not visible to this account.`) : needsCredential('Facebook did not show the post, send FACEBOOK_COOKIE.');
+        }
+        return {
+            platform: 'facebook',
+            id,
+            url: og('url') ?? url,
+            type: og('video') ? 'video' : 'post',
+            text: og('description') ?? '',
+            author: { name: og('title') },
+            media: [og('video') ? { type: 'video' as const, url: og('video')!, thumbnail: og('image') } : og('image') ? { type: 'image' as const, url: og('image')! } : undefined].filter((m) => m !== undefined),
+            metrics: {},
+        };
+    }
+    let rendered: { text: string | undefined; html: string } = { text: undefined, html: '' };
+    try {
+        rendered = renderStory(story.comet_sections.content.story);
+    } catch {
+        // the layout of this story is not one renderStory knows, the metadata below still holds
+    }
+    const actor = story.actors?.[0] ?? {};
+    const field = (name: string) => findDeep(story, (key, value) => key === name && value !== null && value !== undefined);
+    const photos = [...rendered.html.matchAll(/<img src="([^"]+)"/g)].map((m) => ({ type: 'image' as const, url: m[1] }));
+    const videos = [...rendered.html.matchAll(/<video[^>]*src="([^"]+)"/g)].map((m) => ({ type: 'video' as const, url: m[1] }));
+    return {
+        platform: 'facebook',
+        id: story.post_id ?? id,
+        url: story.permalink_url ?? url,
+        type: videos.length > 0 ? 'video' : photos.length > 0 ? 'photo' : 'post',
+        text: rendered.text ?? '',
+        html: rendered.html,
+        createdAt: story.creation_time ? parseDate(story.creation_time)?.toISOString() : undefined,
+        author: { id: actor.id, name: actor.name, username: actor.url?.match(/facebook\.com\/([\w.]+)/)?.[1] },
+        media: [...photos, ...videos],
+        metrics: {
+            likes: parseCount(field('i18n_reaction_count')) ?? toNumber(field('reaction_count')?.count),
+            replies: toNumber(field('comment_rendering_instance')?.comments?.total_count) ?? toNumber(field('total_comment_count')),
+            shares: toNumber(field('share_count')?.count) ?? parseCount(field('i18n_share_count')),
+        },
+        raw: story,
+    };
 };
 
 /** Is FACEBOOK_COOKIE still a logged-in session? Cookies the platform refreshes go back to the caller (X-Gate-Session). */
