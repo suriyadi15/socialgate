@@ -9,6 +9,7 @@ import type { Feed, Item } from '../feed';
 import { escapeHtml, img, textToHtml } from '../html';
 import { getEnv } from '../context';
 import { getText, proxiedFetch, request } from '../http';
+import type { PostDetail } from '../post';
 import { parseDate, parseRelativeDate } from '../time';
 
 let innertubePromise: Promise<Innertube> | undefined;
@@ -414,3 +415,59 @@ export const getSubscriptionsFeed = (): Promise<Feed> =>
             .toSorted((a, b) => (b.published?.getTime() ?? 0) - (a.published?.getTime() ?? 0));
         return { title: 'Subscriptions - YouTube', url: 'https://www.youtube.com/feed/subscriptions', description: 'YouTube Subscriptions', items };
     });
+
+/** Id of a video from an id or a watch / shorts / live / embed / youtu.be URL. */
+export const youtubeVideoIdOf = (value: string): string => {
+    if (/^[\w-]{11}$/.test(value)) {
+        return value;
+    }
+    let id: string | undefined;
+    try {
+        const url = new URL(value);
+        const host = url.hostname.replace(/^www\.|^m\./, '');
+        if (host === 'youtu.be') {
+            id = url.pathname.split('/')[1];
+        } else if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+            id = url.searchParams.get('v') ?? /^\/(?:shorts|live|embed|v)\/([\w-]{11})/.exec(url.pathname)?.[1];
+        }
+    } catch {
+        id = undefined;
+    }
+    if (!id || !/^[\w-]{11}$/.test(id)) {
+        throw badRequest(`"${value}" is not a YouTube video id or URL.`);
+    }
+    return id;
+};
+
+/** Details of one video: title, description, channel, views, likes, duration and thumbnails. */
+export const getVideoDetail = (rawId: string): Promise<PostDetail> => {
+    const id = youtubeVideoIdOf(rawId);
+    return guard('video', async () => {
+        const info: any = await (await getInnertube()).getBasicInfo(id);
+        const basic = info.basic_info;
+        if (!basic?.id) {
+            throw notFound(`YouTube video ${id} not found.`);
+        }
+        const status = info.playability_status?.status;
+        if (status && status !== 'OK' && status !== 'LIVE_STREAM_OFFLINE') {
+            throw notFound(`YouTube video ${id} is not available: ${info.playability_status?.reason ?? status}.`);
+        }
+        const text: string = basic.short_description ?? '';
+        const thumbnails: Array<{ url: string; width?: number; height?: number }> = basic.thumbnail ?? [];
+        const best = thumbnails.toSorted((a, b) => (b.width ?? 0) - (a.width ?? 0))[0];
+        return {
+            platform: 'youtube' as const,
+            id,
+            url: `https://www.youtube.com/watch?v=${id}`,
+            type: basic.is_live ? 'live' : basic.is_upcoming ? 'upcoming' : 'video',
+            text,
+            html: `<p>${textToHtml(text)}</p>`,
+            createdAt: parseDate(basic.start_timestamp)?.toISOString(),
+            author: { id: basic.channel_id, name: basic.author, username: basic.channel?.url?.match(/\/(@[\w.-]+)/)?.[1] },
+            media: best ? [{ type: 'video' as const, url: `https://www.youtube.com/watch?v=${id}`, thumbnail: best.url, width: best.width, height: best.height, durationInSeconds: basic.duration || undefined }] : [],
+            metrics: { views: basic.view_count, likes: basic.like_count },
+            hashtags: basic.keywords,
+            raw: basic,
+        };
+    });
+};

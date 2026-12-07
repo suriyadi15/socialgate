@@ -5,10 +5,12 @@ import { load } from 'cheerio';
 
 import { tryGet } from '../cache';
 import { getEnv } from '../context';
-import { badRequest, HttpError, needsCredential } from '../errors';
+import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed } from '../feed';
 import { escapeHtml } from '../html';
 import { getJson, getText, request } from '../http';
+import type { PostDetail } from '../post';
+import { toNumber } from '../post';
 
 const baseUrl = 'https://www.tiktok.com';
 
@@ -155,4 +157,61 @@ export const getTiktokSession = async () => {
         throw needsCredential('TikTok did not accept TIKTOK_COOKIE, it is expired or blocked.');
     }
     return { account: { id: String(id), username: body.data.username as string | undefined } };
+};
+
+/** Id of a video from an id or a tiktok.com URL (`/@user/video/<id>`). Short links (vm.tiktok.com) are not followed. */
+export const tiktokVideoIdOf = (value: string): string => {
+    const id = /^\d{15,25}$/.test(value) ? value : /\/(?:video|photo)\/(\d{15,25})/.exec(value)?.[1];
+    if (!id) {
+        throw badRequest(`"${value}" is not a TikTok video id or URL.`);
+    }
+    return id;
+};
+
+/** Details of one video (or photo post) by id. */
+export const getVideoDetail = async (rawId: string): Promise<PostDetail> => {
+    const id = tiktokVideoIdOf(rawId);
+    const path = `/@_/video/${id}`;
+    let html = await getText(baseUrl + path);
+    let $ = load(html);
+    if ($('p#wci').hasClass('_wafchallengeid')) {
+        const cookie = solveWafChallenge($('p#cs').attr('class')!);
+        html = await getText(baseUrl + path, { headers: { cookie: `_wafchallengeid=${cookie};` } });
+        $ = load(html);
+    }
+    const raw = $('script#__UNIVERSAL_DATA_FOR_REHYDRATION__').text();
+    if (!raw) {
+        throw new HttpError(502, 'TikTok video page has an unexpected shape, TikTok may have blocked the request.');
+    }
+    const detail = JSON.parse(raw).__DEFAULT_SCOPE__?.['webapp.video-detail'];
+    const item = detail?.itemInfo?.itemStruct;
+    if (!item) {
+        if (detail?.statusCode === 10204 || detail?.statusCode === 10222 || detail?.statusMsg) {
+            throw notFound(`TikTok video ${id} not found${detail.statusMsg ? `: ${detail.statusMsg}` : ''}.`);
+        }
+        throw new HttpError(502, 'TikTok returned no video data.');
+    }
+    const author = item.author ?? {};
+    const stats = item.statsV2 ?? item.stats ?? {};
+    const video = item.video ?? {};
+    const images: any[] = item.imagePost?.images ?? [];
+    return {
+        platform: 'tiktok',
+        id: String(item.id),
+        url: `${baseUrl}/@${author.uniqueId}/${images.length > 0 ? 'photo' : 'video'}/${item.id}`,
+        type: images.length > 0 ? 'photo' : 'video',
+        text: item.desc ?? '',
+        html: `<p>${escapeHtml(item.desc ?? '')}</p>`,
+        createdAt: new Date(Number(item.createTime) * 1000).toISOString(),
+        author: { id: author.id, username: author.uniqueId, name: author.nickname, avatar: author.avatarLarger ?? author.avatarMedium, verified: author.verified },
+        media:
+            images.length > 0
+                ? images.map((image) => ({ type: 'image' as const, url: image.imageURL?.urlList?.[0], width: image.imageWidth, height: image.imageHeight })).filter((m) => m.url)
+                : [{ type: 'video' as const, url: video.playAddr || video.downloadAddr, thumbnail: video.cover || video.originCover, width: video.width, height: video.height, durationInSeconds: video.duration }].filter((m) => m.url),
+        metrics: { likes: toNumber(stats.diggCount), replies: toNumber(stats.commentCount), shares: toNumber(stats.shareCount), views: toNumber(stats.playCount), saves: toNumber(stats.collectCount) },
+        hashtags: (item.textExtra ?? []).map((extra: any) => extra.hashtagName).filter(Boolean),
+        mentions: (item.textExtra ?? []).map((extra: any) => extra.userUniqueId).filter(Boolean),
+        language: item.textLanguage,
+        raw: item,
+    };
 };

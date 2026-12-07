@@ -7,9 +7,10 @@ import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { request, requestWithin } from '../http';
+import type { PostDetail, PostMedia } from '../post';
 import { parseDate } from '../time';
 import { isShortcode, openGraph } from './post-url';
-import { shortcodeToId } from './shortcode';
+import { idToShortcode, shortcodeToId } from './shortcode';
 
 const baseUrl = 'https://www.instagram.com';
 
@@ -371,6 +372,91 @@ export const getUserFeed = async (username: string): Promise<Feed> => {
         description: user!.biography,
         icon: user!.hd_profile_pic_url_info?.url ?? user!.profile_pic_url,
         items: nodes.map((node) => renderItem(node)),
+    };
+};
+
+/** Shortcode of a post from a shortcode, a numeric media id (`<pk>` or `<pk>_<user>`) or a /p/, /reel/, /tv/ URL. */
+export const instagramCodeOf = (value: string): string => {
+    if (/^\d+(?:_\d+)?$/.test(value)) {
+        return idToShortcode(value.split('_')[0]);
+    }
+    let code: string | undefined;
+    try {
+        const url = new URL(value);
+        if (url.hostname === 'instagram.com' || url.hostname.endsWith('.instagram.com')) {
+            code = /\/(?:p|reels?|tv)\/([\w-]+)/.exec(url.pathname)?.[1];
+        }
+    } catch {
+        code = /^[\w-]{5,}$/.test(value) ? value : undefined;
+    }
+    if (!code) {
+        throw badRequest(`"${value}" is not an Instagram post URL, shortcode or media id.`);
+    }
+    return code;
+};
+
+const mediaListOf = (node: any): PostMedia[] =>
+    (node.carousel_media ?? [node]).flatMap((media: any): PostMedia[] => {
+        const image = media.image_versions2?.candidates?.toSorted((a: any, b: any) => b.width - a.width)[0];
+        const clip = media.video_versions?.[0];
+        const size = { width: media.original_width ?? image?.width, height: media.original_height ?? image?.height };
+        if (clip?.url) {
+            return [{ type: 'video', url: clip.url, thumbnail: image?.url, ...size, durationInSeconds: media.video_duration }];
+        }
+        const url = image?.url ?? media.display_uri;
+        return url ? [{ type: 'image', url, ...size }] : [];
+    });
+
+/** One post, reel or tv by shortcode, id or URL. Public posts need no cookie, private ones need INSTAGRAM_COOKIE of a follower. */
+export const getPostDetail = async (target: string): Promise<PostDetail> => {
+    const code = instagramCodeOf(target);
+    const mediaId = shortcodeToId(code);
+    const cookie = getEnv('INSTAGRAM_COOKIE');
+    const jar = await cookieJarOf(cookie);
+    const page = await loadPage(`${baseUrl}/p/${code}/`, jar);
+    if (page.url.includes('/accounts/login/')) {
+        throw refusedCookie(cookie);
+    }
+    let node: any;
+    if (cookie) {
+        if (!(await checkLogin(jar))) {
+            throw refusedCookie(cookie);
+        }
+        const response = await request(`${baseUrl}/api/v1/media/${mediaId}/info/`, { headers: await apiHeaders(jar) });
+        if (response.status === 404) {
+            throw notFound(`Instagram post ${code} not found.`);
+        }
+        if (!response.ok) {
+            throw new HttpError(response.status === 429 ? 429 : 502, `Instagram answered ${response.status} for post ${code}.`);
+        }
+        node = ((await response.json()) as any).items?.[0];
+    } else {
+        const { xig_polaris_media: media } = await graphql('PolarisLoggedOutDesktopWWWPostRootContentQuery', { media_id: mediaId }, tokensOf(page.html), jar);
+        node = media?.if_not_gated_logged_out;
+        if (!node) {
+            throw needsCredential(`Instagram post ${code} is not public, send INSTAGRAM_COOKIE of an account that can see it.`);
+        }
+    }
+    if (!node) {
+        throw notFound(`Instagram post ${code} not found.`);
+    }
+    const text: string = node.caption?.text ?? '';
+    const user = node.user ?? node.owner ?? {};
+    const timestamp = node.taken_at ?? node.caption?.created_at_utc;
+    return {
+        platform: 'instagram',
+        id: String(node.id ?? node.pk ?? mediaId),
+        url: `${baseUrl}/${node.product_type === 'clips' ? 'reel' : 'p'}/${code}/`,
+        type: node.product_type === 'clips' ? 'reel' : node.carousel_media ? 'carousel' : node.media_type === 2 || node.video_versions ? 'video' : 'photo',
+        text,
+        html: text ? `<p>${textToHtml(text)}</p>` : undefined,
+        createdAt: timestamp ? parseDate(timestamp)?.toISOString() : undefined,
+        author: { id: user.pk ?? user.id, username: user.username, name: user.full_name, avatar: user.profile_pic_url, verified: user.is_verified },
+        media: mediaListOf(node),
+        metrics: { likes: node.like_count, replies: node.comment_count, views: node.play_count ?? node.view_count ?? node.ig_play_count },
+        hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
+        mentions: [...text.matchAll(/@([\w.]+)/g)].map((m) => m[1]),
+        raw: node,
     };
 };
 

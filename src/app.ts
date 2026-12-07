@@ -7,6 +7,8 @@ import { tryGet } from './cache';
 import { configHeaderNames, getSessionUpdates, parseConfigHeader, runWithEnv } from './context';
 import { badRequest, HttpError } from './errors';
 import { toJsonFeed } from './feed';
+import { compactPost, isTrue } from './post';
+import { details } from './routes/detail';
 import { actions } from './routes/session';
 import { facebook } from './routes/facebook';
 import { instagram } from './routes/instagram';
@@ -74,6 +76,22 @@ export const createApp = (accessKey: string) => {
                     return c.json(result);
                 });
             }
+        }
+    }
+
+    for (const [namespace, routes] of Object.entries(details)) {
+        for (const [path, handler] of Object.entries(routes)) {
+            app.get(`/${namespace}${path}`, async (c) => {
+                const params = c.req.param() as Record<string, string>;
+                const query = c.req.query();
+                const noCache = c.req.header('cache-control')?.includes('no-cache');
+                const { raw: _raw, ...cacheQuery } = query;
+                // `raw` is stripped after the cache, so one cached post serves both forms
+                const post = await (noCache ? handler(params, query) : tryGet(`detail:${c.req.path}?${new URLSearchParams(cacheQuery)}`, () => handler(params, query), feedTtl));
+                const { raw, ...rest } = compactPost(post);
+                c.header('Cache-Control', 'no-store');
+                return c.json(isTrue(query.raw) ? { ...rest, raw: post.raw } : rest);
+            });
         }
     }
 
