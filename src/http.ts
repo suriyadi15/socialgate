@@ -1,5 +1,6 @@
 import { getEnv } from './context';
 import { badRequest, HttpError, needsCredential, notFound } from './errors';
+import { fetchProxy, proxyErrorMessage } from './socks';
 
 const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36';
 
@@ -80,8 +81,8 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
                 body: body as BodyInit | undefined,
                 redirect: options.redirect ?? 'follow',
                 signal: AbortSignal.timeout((options.timeout ?? 30) * 1000),
-                // Bun's own option, undici dispatchers are ignored by Bun
-                proxy: getEnv('PROXY_URI'),
+                // Bun's own option, undici dispatchers are ignored by Bun; a SOCKS proxy goes through the local bridge
+                proxy: await fetchProxy(getEnv('PROXY_URI')),
             } as RequestInit);
             if (response.status >= 500 && attempt < retries) {
                 lastError = new Error(`${response.status} from ${new URL(url).host}`);
@@ -98,7 +99,7 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
             }
         }
     }
-    throw new HttpError(502, `Request to ${new URL(url).host} failed: ${(lastError as Error)?.message ?? lastError}`);
+    throw new HttpError(502, `Request to ${new URL(url).host} failed: ${proxyErrorMessage(lastError, getEnv('PROXY_URI'))}`);
 };
 
 /**
@@ -144,7 +145,16 @@ export const getText = async (url: string, options?: FetchOptions) => (assertOk(
 export const getJson = async <T = any>(url: string, options?: FetchOptions) => (assertOk(await request(url, options), new URL(url).host)).json() as Promise<T>;
 
 /** A fetch for libraries that bring their own request logic, it follows the proxy of the running request. */
-export const proxiedFetch = (input: RequestInfo | URL, init?: RequestInit) => {
+export const proxiedFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : input.toString();
-    return fetch(url, { method: input instanceof Request ? input.method : undefined, ...init, proxy: getEnv('PROXY_URI') } as RequestInit);
+    const proxy = getEnv('PROXY_URI');
+    try {
+        return await fetch(url, { method: input instanceof Request ? input.method : undefined, ...init, proxy: await fetchProxy(proxy) } as RequestInit);
+    } catch (error) {
+        // The library shows this error to its caller: keep the proxy credentials out of it
+        if (error instanceof Error) {
+            error.message = proxyErrorMessage(error, proxy);
+        }
+        throw error;
+    }
 };
