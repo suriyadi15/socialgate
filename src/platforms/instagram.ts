@@ -6,10 +6,11 @@ import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
-import { request } from '../http';
+import { request, requestWithin } from '../http';
 import type { PostDetail, PostMedia } from '../post';
-import { idToShortcode, shortcodeToId } from './shortcode';
 import { parseDate } from '../time';
+import { isShortcode, openGraph } from './post-url';
+import { idToShortcode, shortcodeToId } from './shortcode';
 
 const baseUrl = 'https://www.instagram.com';
 
@@ -479,4 +480,129 @@ export const getInstagramSession = async () => {
     }
     const userId = /(?:^|;\s*)ds_user_id=(\d+)/.exec(next)?.[1];
     return { account: { id: userId } };
+};
+
+/** The media object of `code` among the JSON blocks a post page embeds. */
+const embeddedMedia = (html: string, code: string): any => {
+    let found: any;
+    const walk = (value: any) => {
+        if (found || !value || typeof value !== 'object') {
+            return;
+        }
+        if (value.code === code && value.taken_at && ('caption' in value || 'image_versions2' in value)) {
+            found = value;
+            return;
+        }
+        for (const child of Object.values(value)) {
+            walk(child);
+        }
+    };
+    for (const [, json] of html.matchAll(/<script type="application\/json"[^>]*>([^<]*)<\/script>/g)) {
+        if (json.includes(code)) {
+            try {
+                walk(JSON.parse(json));
+            } catch {
+                // not every block is JSON the page needs
+            }
+        }
+    }
+    return found;
+};
+
+const mediaToItem = (node: any): Item => {
+    try {
+        return renderItem(node);
+    } catch {
+        // a post type renderItem does not know: the caption is what matters
+        const caption: string = node.caption?.text ?? '';
+        return {
+            url: `${baseUrl}/p/${node.code}/`,
+            title: caption.split('\n', 1)[0] || `Post by @${node.user?.username}`,
+            contentHtml: `<p>${textToHtml(caption)}</p>${img(node.display_uri ?? node.image_versions2?.candidates?.[0]?.url)}`,
+            author: node.user?.username,
+            published: parseDate(node.caption?.created_at_utc || node.taken_at),
+        };
+    }
+};
+
+/** `og:description` of a post page: `12K likes, 34 comments - user on May 1, 2026: "caption"`. */
+const ogPost = /^(?:.*? - )?([\w.]{1,30}) on ([A-Z][a-z]+ \d{1,2}, \d{4}): ["“]([\s\S]*?)["”]\.?$/;
+
+/** The post `code` of an Instagram post page as a feed item: the embedded media, else the `og:` tags. Pure. */
+export const instagramPostItem = (html: string, code: string): Item | undefined => {
+    const node = embeddedMedia(html, code);
+    if (node) {
+        return mediaToItem(node);
+    }
+    const og = openGraph(html);
+    const match = og.description ? ogPost.exec(og.description) : null;
+    if (match) {
+        const [, author, date, caption] = match;
+        return {
+            url: `${baseUrl}/p/${code}/`,
+            title: caption.split('\n', 1)[0] || `Post by @${author}`,
+            contentHtml: `<p>${textToHtml(caption)}</p>${img(og.image)}`,
+            author,
+            published: parseDate(Date.parse(`${date} UTC`)),
+            image: og.image,
+        };
+    }
+    return;
+};
+
+const isInstagramHost = (host: string) => host === 'www.instagram.com' || host === 'instagram.com';
+
+/** One post or reel by its shortcode, as a feed of one item. */
+export const getPostFeed = async (code: string): Promise<Feed> => {
+    if (!isShortcode(code)) {
+        throw badRequest('Invalid Instagram shortcode.');
+    }
+    const cookie = getEnv('INSTAGRAM_COOKIE');
+    const jar = await cookieJarOf(cookie);
+    const { response, url } = await requestWithin(`${baseUrl}/p/${code}/`, isInstagramHost, { headers: { cookie: await jar.getCookieString(baseUrl) } });
+    await Promise.all(response.headers.getSetCookie().map((c) => jar.setCookie(c, baseUrl).catch(() => undefined)));
+    const path = new URL(url).pathname;
+    if (path.startsWith('/accounts/login') || path.startsWith('/challenge')) {
+        throw refusedCookie(cookie);
+    }
+    if (path.startsWith('/accounts/suspended')) {
+        throw needsCredential('The Instagram account of the cookie is suspended.');
+    }
+    if (response.status === 404) {
+        throw notFound(`Instagram post ${code} not found.`);
+    }
+    if (!response.ok) {
+        throw new HttpError(502, `Instagram answered ${response.status}.`);
+    }
+    const html = await response.text();
+    let item = instagramPostItem(html, code);
+    if (!item) {
+        // The page did not embed the post: ask the API the page itself would ask
+        const pk = shortcodeToId(code.slice(0, 11));
+        if (cookie) {
+            const info = await request(`${baseUrl}/api/v1/media/${pk}/info/`, { mode: 'xhr', headers: await apiHeaders(jar) });
+            if (info.status === 404 || info.status === 400) {
+                throw notFound(`Instagram post ${code} not found, or not visible to the account of INSTAGRAM_COOKIE.`);
+            }
+            const body: any = await info.json().catch(() => ({}));
+            if (body.items?.[0]) {
+                item = mediaToItem(body.items[0]);
+            } else if (body.require_login || info.status === 401 || info.status === 403) {
+                throw refusedCookie(cookie);
+            }
+        } else {
+            const tokens = tokensOf(html);
+            // Best effort: the logged-out query the page would run; a refusal here says nothing more than the empty page
+            const media = tokens.lsd ? await graphql('PolarisLoggedOutDesktopWWWPostRootContentQuery', { media_id: pk }, tokens, jar).then((data) => data?.xig_polaris_media, () => undefined) : undefined;
+            if (media?.if_not_gated_logged_out) {
+                item = mediaToItem(media.if_not_gated_logged_out);
+            } else if (media) {
+                throw refusedCookie(cookie);
+            }
+        }
+    }
+    if (!item) {
+        throw notFound(cookie ? `Instagram post ${code} not found, or not visible to the account of INSTAGRAM_COOKIE.` : `Instagram post ${code} not found, or private: send INSTAGRAM_COOKIE of an account that may see it.`);
+    }
+    return { title: item.author ? `@${item.author} on Instagram` : 'Instagram post', url: item.url, items: [item] };
 };

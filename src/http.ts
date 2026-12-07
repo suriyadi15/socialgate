@@ -1,5 +1,6 @@
 import { getEnv } from './context';
-import { HttpError, needsCredential, notFound } from './errors';
+import { badRequest, HttpError, needsCredential, notFound } from './errors';
+import { fetchProxy, proxyErrorMessage } from './socks';
 
 const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36';
 
@@ -80,8 +81,8 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
                 body: body as BodyInit | undefined,
                 redirect: options.redirect ?? 'follow',
                 signal: AbortSignal.timeout((options.timeout ?? 30) * 1000),
-                // Bun's own option, undici dispatchers are ignored by Bun
-                proxy: getEnv('PROXY_URI'),
+                // Bun's own option, undici dispatchers are ignored by Bun; a SOCKS proxy goes through the local bridge
+                proxy: await fetchProxy(getEnv('PROXY_URI')),
             } as RequestInit);
             if (response.status >= 500 && attempt < retries) {
                 lastError = new Error(`${response.status} from ${new URL(url).host}`);
@@ -98,7 +99,32 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
             }
         }
     }
-    throw new HttpError(502, `Request to ${new URL(url).host} failed: ${(lastError as Error)?.message ?? lastError}`);
+    throw new HttpError(502, `Request to ${new URL(url).host} failed: ${proxyErrorMessage(lastError, getEnv('PROXY_URI'))}`);
+};
+
+/**
+ * Like `request`, but follows redirects only while they stay on hosts `allowed` accepts (at most 5 hops). A redirect to any
+ * other host is refused (400), so a caller-supplied URL can never make the service fetch a foreign host. `response.url`
+ * of the answer is the final URL.
+ */
+export const requestWithin = async (url: string, allowed: (host: string) => boolean, options: Omit<FetchOptions, 'redirect'> = {}): Promise<{ response: Response; url: string }> => {
+    let current = url;
+    for (let hop = 0; hop <= 5; hop++) {
+        const target = new URL(current);
+        if (target.protocol !== 'https:' || !allowed(target.hostname.toLowerCase())) {
+            throw badRequest(`Refusing to fetch ${target.protocol === 'https:' ? target.hostname : current.split(':', 1)[0]}: not a host of this platform.`);
+        }
+        // eslint-disable-next-line no-await-in-loop
+        const response = await request(current, { ...options, redirect: 'manual' });
+        const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+        if (!location) {
+            return { response, url: current };
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await response.body?.cancel();
+        current = new URL(location, current).toString();
+    }
+    throw new HttpError(502, `Too many redirects from ${new URL(url).host}.`);
 };
 
 /** Turns a failed response into an error without echoing request headers or credentials. */
@@ -119,7 +145,16 @@ export const getText = async (url: string, options?: FetchOptions) => (assertOk(
 export const getJson = async <T = any>(url: string, options?: FetchOptions) => (assertOk(await request(url, options), new URL(url).host)).json() as Promise<T>;
 
 /** A fetch for libraries that bring their own request logic, it follows the proxy of the running request. */
-export const proxiedFetch = (input: RequestInfo | URL, init?: RequestInit) => {
+export const proxiedFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : input.toString();
-    return fetch(url, { method: input instanceof Request ? input.method : undefined, ...init, proxy: getEnv('PROXY_URI') } as RequestInit);
+    const proxy = getEnv('PROXY_URI');
+    try {
+        return await fetch(url, { method: input instanceof Request ? input.method : undefined, ...init, proxy: await fetchProxy(proxy) } as RequestInit);
+    } catch (error) {
+        // The library shows this error to its caller: keep the proxy credentials out of it
+        if (error instanceof Error) {
+            error.message = proxyErrorMessage(error, proxy);
+        }
+        throw error;
+    }
 };

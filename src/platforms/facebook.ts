@@ -5,14 +5,15 @@ import { load } from 'cheerio';
 
 import { tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
-import { HttpError, needsCredential, notFound } from '../errors';
+import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import type { Feed, Item } from '../feed';
-import { getText, request } from '../http';
-import { escapeHtml } from '../html';
+import { escapeHtml, img, textToHtml } from '../html';
+import { getText, request, requestWithin } from '../http';
 import type { PostDetail } from '../post';
 import { toNumber } from '../post';
 import { facebookTargetId } from './facebook-post';
 import { parseDate } from '../time';
+import { facebookPostUrl, isFacebookHost, openGraph } from './post-url';
 
 const baseUrl = 'https://www.facebook.com';
 
@@ -640,4 +641,137 @@ export const getFacebookSession = async () => {
         recordSession({ FACEBOOK_COOKIE: next });
     }
     return { account: { id: jar.c_user } };
+};
+
+/** The objects of the JSON blocks a Facebook page embeds (`<script type="application/json">`) that may hold the post, in page order. */
+const embeddedPosts = (html: string) => {
+    const $ = load(html);
+    const found = { stories: [] as any[], creations: [] as any[], videos: [] as any[] };
+    const walk = (value: any) => {
+        if (!value || typeof value !== 'object') {
+            return;
+        }
+        if (value.__typename === 'Story' && value.comet_sections?.content?.story) {
+            found.stories.push(value);
+        } else if (typeof value.creation_time === 'number' && value.post_id) {
+            // the creation story of a reel
+            found.creations.push(value);
+        } else if (value.__typename === 'Video' && value.creation_story) {
+            // a video page: the video, its creation story inside
+            found.videos.push(value);
+        }
+        for (const child of Object.values(value)) {
+            walk(child);
+        }
+    };
+    $('script[type="application/json"]').each((_, script) => {
+        try {
+            walk(JSON.parse($(script).text()));
+        } catch {
+            // not every block is JSON the page needs
+        }
+    });
+    return found;
+};
+
+const storyText = (story: any): string | undefined =>
+    story?.comet_sections?.content?.story?.message?.text ??
+    story?.message?.text ??
+    story?.comet_sections?.message?.story?.message?.text ??
+    story?.comet_sections?.content?.story?.comet_sections?.message?.story?.message?.text ??
+    story?.comet_sections?.content?.story?.attached_story?.message?.text;
+
+const storyTime = (story: any): number | undefined =>
+    typeof story?.creation_time === 'number'
+        ? story.creation_time
+        : (story?.comet_sections?.metadata?.find((m: any) => typeof m?.story?.creation_time === 'number')?.story.creation_time ?? story?.comet_sections?.timestamp?.story?.creation_time);
+
+/** web./m. hosts of a permalink to www. so the same post always gets the same id. */
+const wwwUrl = (url: string | undefined) => {
+    if (!url) {
+        return;
+    }
+    try {
+        const parsed = new URL(url);
+        if (!isFacebookHost(parsed.hostname) || parsed.hostname.endsWith('fb.watch')) {
+            return;
+        }
+        parsed.hostname = 'www.facebook.com';
+        return parsed.toString();
+    } catch {
+        return;
+    }
+};
+
+/**
+ * The post of a Facebook permalink page as a feed item: the embedded post (a Story, or the creation story of a reel/video),
+ * else the `og:` tags. Undefined when the page carries neither (a login wall, a removed post). Pure.
+ */
+export const facebookPostItem = (html: string, pageUrl: string): Item | undefined => {
+    const og = openGraph(html);
+    const { stories, creations, videos } = embeddedPosts(html);
+    const video = stories.length === 0 && creations.length === 0 ? videos[0] : undefined;
+    const story = stories[0] ?? creations[0] ?? video?.creation_story;
+    if (story) {
+        let item: Item | undefined;
+        if (story.comet_sections?.content?.story && story.actors) {
+            try {
+                [item] = storiesToItems([story]);
+            } catch {
+                // a shape the feed renderer does not know: fall back to the plain text below
+            }
+        }
+        const text = storyText(story);
+        const author: string | undefined =
+            story.actors?.[0]?.name ??
+            story.comet_sections?.content?.story?.actors?.[0]?.name ??
+            story.short_form_video_context?.video_owner?.name ??
+            story.video?.owner?.name ??
+            video?.owner?.name ??
+            story.comet_sections?.metadata?.find((m: any) => m?.story?.actors?.[0]?.name)?.story.actors[0].name;
+        const url = wwwUrl(story.permalink_url ?? story.short_form_video_context?.shareable_url ?? video?.permalink_url ?? og.url) ?? pageUrl;
+        if (item || text) {
+            return {
+                title: (text ?? item?.title ?? author ?? 'Facebook post').split('\n', 1)[0],
+                contentHtml: item?.contentHtml || `${text ? `<p>${textToHtml(text)}</p>` : ''}${img(og.image)}`,
+                url,
+                published: parseDate(storyTime(story)),
+                author: item?.author ?? author,
+                image: og.image,
+            };
+        }
+    }
+    // A login wall or an error page has generic tags ("Log in or sign up to view", "See posts, photos and more on Facebook.")
+    const generic = /log in|sign up|see posts, photos and more|content isn.t available|page not found/i.test(`${og.title ?? ''}\n${og.description ?? ''}`);
+    if (og.description && !generic) {
+        // Video pages title themselves "123 views · 4 reactions | text", only a plain og:title is the author
+        const author = og.title && !og.title.includes(' | ') ? og.title : undefined;
+        return { title: og.description.split('\n', 1)[0], contentHtml: `<p>${textToHtml(og.description)}</p>${img(og.image)}`, url: wwwUrl(og.url) ?? pageUrl, author, image: og.image };
+    }
+    return;
+};
+
+/** One post, reel, video or photo by its link (`?url=`), as a feed of one item. Redirects are followed only within Facebook. */
+export const getPostFeed = async (rawUrl: string | undefined): Promise<Feed> => {
+    if (!rawUrl) {
+        throw badRequest('Send the link of the post as ?url=.');
+    }
+    const url = facebookPostUrl(rawUrl);
+    const cookie = getEnv('FACEBOOK_COOKIE');
+    const { response, url: finalUrl } = await requestWithin(url, isFacebookHost, { headers: cookie ? { cookie } : {} });
+    const final = new URL(finalUrl);
+    if (/^\/(login|checkpoint)(\.php|\/|$)/.test(final.pathname) || response.status === 401 || response.status === 403) {
+        throw needsCredential(cookie ? 'Facebook refused FACEBOOK_COOKIE, it is expired or blocked.' : 'Facebook asked for a login, send FACEBOOK_COOKIE.');
+    }
+    if (response.status === 404) {
+        throw notFound('Facebook post not found.');
+    }
+    if (!response.ok) {
+        throw new HttpError(502, `Facebook answered ${response.status}.`);
+    }
+    const item = facebookPostItem(await response.text(), wwwUrl(finalUrl) ?? url);
+    if (!item) {
+        throw cookie ? notFound('Facebook post not found, or not visible to the account of FACEBOOK_COOKIE.') : needsCredential('Facebook did not show the post, it may be removed or want a login: send FACEBOOK_COOKIE.');
+    }
+    return { title: item.author ? `${item.author} on Facebook` : 'Facebook post', url: item.url, items: [item] };
 };
