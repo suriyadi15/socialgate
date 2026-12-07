@@ -355,6 +355,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 Notes:
 
 - `PROXY_URI` accepts the protocols `http`, `https`, `socks5` and `socks5h`.
+- A SOCKS5 proxy (`socks5`, `socks5h`, with or without `user:pass@`) is used by every request of the platforms, not only by the browser: socialgate runs a small bridge inside the process (an HTTP proxy on `127.0.0.1`, random port, protected by a random password, closed after a minute without use) that relays through the SOCKS proxy. `socks5h` lets the proxy resolve host names, `socks5` resolves them in socialgate. If the proxy refuses or cannot be reached the answer is `502` with the reason (`rejected the login`, `connection refused`, ...), never the proxy URL or its credentials. Percent-encode special characters of the user name and password (`p@ss` becomes `p%40ss`).
 - Instagram and Facebook cookies are sent exactly like the browser `Cookie` header: `name=value` pairs separated by `; `. The easiest way to get them is to copy the header from the Network tab of DevTools.
 - Instagram needs `sessionid` (and `csrftoken` when present). Facebook needs `c_user` and `xs`.
 - Inside JSON, quotes within a value must be escaped. Leave `%3A` as it is.

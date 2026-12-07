@@ -253,7 +253,8 @@ components:
       required: true
       description: |
         JSON object with the credential of the platform and optionally `PROXY_URI`
-        (`http`, `https`, `socks5`, `socks5h`), at most 8192 characters. Keys: `TWITTER_AUTH_TOKEN`,
+        (`http`, `https`, `socks5`, `socks5h`; a SOCKS5 proxy is reached through a loopback bridge inside the service, a failing proxy
+        gives `502` without its credentials), at most 8192 characters. Keys: `TWITTER_AUTH_TOKEN`,
         `TWITTER_COOKIE`, `TWITTER_USER_AGENT`, `TWITTER_USERNAME`, `TWITTER_PASSWORD`, `TWITTER_EMAIL`,
         `TWITTER_TOTP_SECRET` (login), `INSTAGRAM_COOKIE`, `FACEBOOK_COOKIE`, `THREADS_COOKIE`,
         `TIKTOK_COOKIE`, `PROXY_URI`. The older names `X-Rssgate-Config` and `X-Postgate-Config` still work.
