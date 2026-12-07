@@ -155,6 +155,33 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Report' }
         default: { $ref: '#/components/responses/Error' }
+  /instagram/report:
+    post:
+      tags: [Instagram]
+      summary: Start a report of a post, reel or account
+      description: Opens Instagram's own report flow and answers its first question. Choosing a last-level option (Spam, ...) submits the report.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportStart' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
+  /instagram/report/next:
+    post:
+      tags: [Instagram]
+      summary: Answer a step of a report
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportNext' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
   /twitter/tweet/{id}:
     delete:
       tags: [X]
@@ -494,7 +521,7 @@ components:
       type: object
       required: [target]
       properties:
-        target: { type: string, description: 'Tweet URL or id, or an account (@name or profile URL)' }
+        target: { type: string, description: 'Post URL or id, or an account (@name or profile URL)' }
         kind: { type: string, enum: [post, account], description: 'Default: a post when the target has a tweet id, else an account' }
     ReportNext:
       type: object

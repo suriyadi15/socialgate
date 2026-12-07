@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { createApp } from '../src/app';
 import { HttpError } from '../src/errors';
 import { decodeState, encodeState } from '../src/report';
+import { kindOf as igKind, parseFrx, profileIdOf, usernameOf } from '../src/platforms/instagram-report';
 import { buildSubtaskInput, kindOf, parseFlow } from '../src/platforms/twitter-report';
 
 const app = createApp('k');
@@ -105,5 +106,63 @@ describe('report routes', () => {
         expect((await post('/twitter/report', '{"target":"@jack","kind":"x"}')).status).toBe(400);
         expect((await post('/twitter/report/next', '{}')).status).toBe(400);
         expect((await post('/twitter/report/next', '{"state":"nope","choices":["a"]}')).status).toBe(400);
+    });
+});
+
+describe('Instagram report flow', () => {
+    // Shapes recorded from get_frx_prompt
+    const tags = {
+        context: '{"tags":["scam_fraud_or_spam"]}',
+        frx_context: '{"screen_type":"frx_tag_selection_screen"}',
+        enabled: true,
+        title: { text: 'Report' },
+        subtitle: { text: 'Which best describes the problem?' },
+        report_tags: [
+            { tag_type: 'misleading_annoying_or_scam-fraud_or_scam', title: { text: 'Fraud or scam' }, show_auto_report: false },
+            { tag_type: 'ig_user_impersonation', title: { text: "It's pretending to be someone else" }, subtitle: { text: 'Who is this account pretending to be?' } },
+        ],
+        report_info: { submitted: '0' },
+    };
+    test('the tags become a single-choice step, the context goes in the state', () => {
+        const answer = parseFrx({ response: tags, status: 'ok' }, 'post', '1844895139673656707');
+        if (answer.done) {
+            throw new Error('expected a step');
+        }
+        expect(answer.step).toEqual({
+            id: 'frx_tag_selection_screen',
+            type: 'single',
+            title: 'Report',
+            subtitle: 'Which best describes the problem?',
+            options: [
+                { id: 'misleading_annoying_or_scam-fraud_or_scam', label: 'Fraud or scam' },
+                { id: 'ig_user_impersonation', label: "It's pretending to be someone else", description: 'Who is this account pretending to be?' },
+            ],
+        });
+        expect(decodeState(answer.state, 'instagram')).toMatchObject({ c: tags.context, k: 'post', o: '1844895139673656707' });
+    });
+    test('the confirmation screen ends the report', () => {
+        const done = { response: { context: '{}', done_button_label: { text: 'Done' }, subtitle: { text: 'Thanks for your feedback' }, follow_up_actions_title: { text: "You'll get a notification." }, report_info: { submitted: '1' } } };
+        expect(parseFrx(done, 'post', '1')).toEqual({ done: true, message: "Thanks for your feedback You'll get a notification." });
+    });
+    test('a disabled target is 422, an unknown screen is 502', () => {
+        expect(() => parseFrx({ response: { enabled: false } }, 'post', '1')).toThrow(HttpError);
+        expect(() => parseFrx({ response: { enabled: true, report_tags: [] } }, 'post', '1')).toThrow(HttpError);
+        expect(() => parseFrx({}, 'post', '1')).toThrow(HttpError);
+    });
+    test('kind, account name and profile id', () => {
+        expect(igKind('https://www.instagram.com/p/BmaYlrYF82D/?hvrq=x')).toBe('post');
+        expect(igKind('https://www.instagram.com/reel/Cabc123/')).toBe('post');
+        expect(igKind('https://www.instagram.com/cinta_jokowi?cnvx=Z25')).toBe('account');
+        expect(igKind('@nasa')).toBe('account');
+        expect(usernameOf('https://www.instagram.com/cinta_jokowi?cnvx=Z25')).toBe('cinta_jokowi');
+        expect(usernameOf('@nasa')).toBe('nasa');
+        expect(profileIdOf('x"profile_id":"528817151"y')).toBe('528817151');
+    });
+    test('routes: 503 without a cookie, 400 on a bad body or state', async () => {
+        const post = (path: string, body: string, h: Record<string, string>) => app.request(path, { method: 'POST', headers: h, body });
+        const ig = { authorization: 'Bearer k', 'x-gate-config': '{"INSTAGRAM_COOKIE":"sessionid=1"}' };
+        expect((await post('/instagram/report', '{"target":"@nasa"}', { authorization: 'Bearer k' })).status).toBe(503);
+        expect((await post('/instagram/report', '{}', ig)).status).toBe(400);
+        expect((await post('/instagram/report/next', '{"state":"nope","choices":["a"]}', ig)).status).toBe(400);
     });
 });
