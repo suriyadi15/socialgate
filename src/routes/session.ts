@@ -1,14 +1,19 @@
 import { getInstagramSession } from '../platforms/instagram';
 import { deleteInstagram, postInstagram } from '../platforms/instagram-post';
 import { getThreadsSession } from '../platforms/threads';
+import { nextReportThreads, startReportThreads } from '../platforms/threads-report';
 import { deleteThreads, postThreads } from '../platforms/threads-post';
 import { getTiktokSession } from '../platforms/tiktok';
 import { getFacebookSession } from '../platforms/facebook';
+import { nextReportFacebook, startReportFacebook } from '../platforms/facebook-report';
 import { deleteFacebook, postFacebook } from '../platforms/facebook-post';
 import { getSession as getTwitterSession } from '../platforms/twitter-post';
 import { deleteTweet, getMe, postTweet } from '../platforms/twitter-post';
 import { loginTwitter } from '../platforms/twitter-login';
 import { badRequest } from '../errors';
+import { asReportNext, asReportStart } from '../report';
+import { nextReportInstagram, startReportInstagram } from '../platforms/instagram-report';
+import { nextReportTwitter, startReportTwitter } from '../platforms/twitter-report';
 import type { MediaInput, TweetInput } from '../platforms/twitter-post';
 import type { ActionRoutes } from './types';
 
@@ -70,21 +75,29 @@ export const actions: Record<string, ActionRoutes> = {
         '/me': { GET: () => getMe() },
         '/tweet': { POST: ({ body }) => postTweet(asTweetInput(body)) },
         '/tweet/:id': { DELETE: ({ params }) => deleteTweet(params.id) },
+        '/report': { POST: ({ body }) => startReportTwitter(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportTwitter(asReportNext(body)) },
     },
     instagram: {
         '/session': { GET: () => getInstagramSession() },
         '/post': { POST: ({ body }) => postInstagram(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params, query }) => deleteInstagram(params.id, query.media) },
+        '/report': { POST: ({ body }) => startReportInstagram(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportInstagram(asReportNext(body)) },
     },
     facebook: {
         '/session': { GET: () => getFacebookSession() },
         '/post': { POST: ({ body }) => postFacebook(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteFacebook(params.id) },
+        '/report': { POST: ({ body }) => startReportFacebook(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportFacebook(asReportNext(body)) },
     },
     threads: {
         '/session': { GET: () => getThreadsSession() },
         '/post': { POST: ({ body }) => postThreads(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteThreads(params.id) },
+        '/report': { POST: ({ body }) => startReportThreads(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportThreads(asReportNext(body)) },
     },
     tiktok: { '/session': { GET: () => getTiktokSession() } },
 };
