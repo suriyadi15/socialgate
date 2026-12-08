@@ -1,4 +1,4 @@
-// Password login (with TOTP) for X through its web login page, driven in the real Chrome of ../browser.ts (a fresh
+// Password login (with TOTP) for X through its web login page, driven in the CloakBrowser of ../browser.ts (a fresh
 // throwaway profile per login, so no earlier session has to be reset). The steps follow the login-twitter
 // automation: x.com -> username -> Continue -> password -> Log in -> (identity check) -> verification code ->
 // x.com/home. X's old onboarding API flow (api.x.com/1.1/onboarding/task.json) no longer logs in.

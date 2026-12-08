@@ -10,6 +10,7 @@ import { deleteFacebook, postFacebook } from '../platforms/facebook-post';
 import { getSession as getTwitterSession } from '../platforms/twitter-post';
 import { deleteTweet, getMe, postTweet } from '../platforms/twitter-post';
 import { loginTwitter } from '../platforms/twitter-login';
+import { loginMeta } from '../platforms/meta-login';
 import { badRequest } from '../errors';
 import { asReportNext, asReportStart } from '../report';
 import { nextReportInstagram, startReportInstagram } from '../platforms/instagram-report';
@@ -80,6 +81,7 @@ export const actions: Record<string, ActionRoutes> = {
     },
     instagram: {
         '/session': { GET: () => getInstagramSession() },
+        '/login': { POST: () => loginMeta('instagram') },
         '/post': { POST: ({ body }) => postInstagram(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params, query }) => deleteInstagram(params.id, query.media) },
         '/report': { POST: ({ body }) => startReportInstagram(asReportStart(body)) },
@@ -87,6 +89,7 @@ export const actions: Record<string, ActionRoutes> = {
     },
     facebook: {
         '/session': { GET: () => getFacebookSession() },
+        '/login': { POST: () => loginMeta('facebook') },
         '/post': { POST: ({ body }) => postFacebook(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteFacebook(params.id) },
         '/report': { POST: ({ body }) => startReportFacebook(asReportStart(body)) },
@@ -94,6 +97,7 @@ export const actions: Record<string, ActionRoutes> = {
     },
     threads: {
         '/session': { GET: () => getThreadsSession() },
+        '/login': { POST: () => loginMeta('threads') },
         '/post': { POST: ({ body }) => postThreads(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteThreads(params.id) },
         '/report': { POST: ({ body }) => startReportThreads(asReportStart(body)) },

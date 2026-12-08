@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: socialgate write API
-  version: 0.7.0
+  version: 0.10.0
   description: |
     Posting, commenting, deleting and session checks for X, Threads, Facebook and Instagram, using the
     logged-in web session (cookie) of an account. Feed routes (JSON Feed) are documented in the README.
@@ -375,12 +375,12 @@ paths:
       tags: [Session]
       summary: Log in to X with username and password, returning a fresh session
       description: |
-        Logs in through X's web login page (the real Google Chrome, with a fresh throwaway profile) with
+        Logs in through X's web login page (CloakBrowser, with a fresh throwaway profile) with
         `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`, answering the 2FA challenge with
         `TWITTER_TOTP_SECRET` (base32) when X asks for it and X's identity check with the username (or the email).
-        The fresh cookie jar comes back in `X-Gate-Session`. The account's `PROXY_URI` is used by the browser (a
-        SOCKS proxy with credentials is refused, 400); `TWITTER_USER_AGENT` is not: the login runs with Chrome's own
-        identity. An email confirmation-code or phone challenge is not supported. When every browser of the
+        The fresh cookie jar comes back in `X-Gate-Session`. The account's `PROXY_URI` is used by the browser;
+        `TWITTER_USER_AGENT` is not: the login runs with the browser's own identity. The gateway needs
+        `CLOAKBROWSER_LICENSE_KEY`. An email confirmation-code or phone challenge is not supported. When every browser of the
         gateway's pool is busy the request waits for a free one. 429 = another login for this account is running or
         was tried less than 60s ago, no browser freed up in time, or X (Cloudflare) rate-limits logins from the
         gateway's IP after too many attempts (the message says how long).
@@ -417,6 +417,99 @@ paths:
         - { name: username, in: query, required: false, schema: { type: string }, description: Recommended, makes the check a logged-in UserByScreenName read }
       responses:
         '200': { $ref: '#/components/responses/Session' }
+        default: { $ref: '#/components/responses/Error' }
+  /instagram/login:
+    post:
+      tags: [Session]
+      summary: Log in to Instagram with username and password, returning a fresh session
+      description: |
+        Logs in through the web login page with `INSTAGRAM_USERNAME`, `INSTAGRAM_PASSWORD` and, for a 2FA account,
+        `INSTAGRAM_TOTP_SECRET` (authenticator app). The jar comes back as `INSTAGRAM_COOKIE` in `X-Gate-Session`.
+        503 = wrong credential, or a check only a person can pass (CAPTCHA, device approval, checkpoint, emailed
+        or texted code). 429 = this account is logging in or was tried less than 60s ago, or the platform says to wait.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, example: {} }
+      responses:
+        '200':
+          description: The login succeeded, the session cookie is in `X-Gate-Session`
+          headers:
+            X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      username: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /facebook/login:
+    post:
+      tags: [Session]
+      summary: Log in to Facebook with username and password, returning a fresh session
+      description: |
+        Logs in through the web login page with `FACEBOOK_USERNAME`, `FACEBOOK_PASSWORD` and, for a 2FA account,
+        `FACEBOOK_TOTP_SECRET` (authenticator app). The jar comes back as `FACEBOOK_COOKIE` in `X-Gate-Session`.
+        503 = wrong credential, or a check only a person can pass (CAPTCHA, device approval, checkpoint, emailed
+        or texted code). 429 = this account is logging in or was tried less than 60s ago, or the platform says to wait.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, example: {} }
+      responses:
+        '200':
+          description: The login succeeded, the session cookie is in `X-Gate-Session`
+          headers:
+            X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      username: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/login:
+    post:
+      tags: [Session]
+      summary: Log in to Threads with username and password, returning a fresh session
+      description: |
+        Logs in through the web login page with `THREADS_USERNAME`, `THREADS_PASSWORD` and, for a 2FA account,
+        `THREADS_TOTP_SECRET` (authenticator app). The jar comes back as `THREADS_COOKIE` in `X-Gate-Session`.
+        503 = wrong credential, or a check only a person can pass (CAPTCHA, device approval, checkpoint, emailed
+        or texted code). 429 = this account is logging in or was tried less than 60s ago, or the platform says to wait.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, example: {} }
+      responses:
+        '200':
+          description: The login succeeded, the session cookie is in `X-Gate-Session`
+          headers:
+            X-Gate-Session: { $ref: '#/components/headers/XGateSession' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  account:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      username: { type: string }
         default: { $ref: '#/components/responses/Error' }
   /threads/session:
     get:
@@ -468,7 +561,8 @@ components:
         gives `502` without its credentials), at most 8192 characters. Keys: `TWITTER_AUTH_TOKEN`,
         `TWITTER_COOKIE`, `TWITTER_USER_AGENT`, `TWITTER_USERNAME`, `TWITTER_PASSWORD`, `TWITTER_EMAIL`,
         `TWITTER_TOTP_SECRET` (login), `INSTAGRAM_COOKIE`, `FACEBOOK_COOKIE`, `THREADS_COOKIE`,
-        `TIKTOK_COOKIE`, `PROXY_URI`. The older names `X-Rssgate-Config` and `X-Postgate-Config` still work.
+        `TIKTOK_COOKIE`, `PROXY_URI`, and for the login routes `<PLATFORM>_USERNAME`, `<PLATFORM>_PASSWORD`,
+        `<PLATFORM>_TOTP_SECRET` with `INSTAGRAM`, `FACEBOOK` or `THREADS`. The older names `X-Rssgate-Config` and `X-Postgate-Config` still work.
       schema: { type: string }
       example: '{"FACEBOOK_COOKIE":"c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1"}'
   headers:

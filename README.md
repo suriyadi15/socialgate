@@ -19,11 +19,13 @@ Image tags on `ghcr.io/suriyadi15/socialgate` (linux/amd64 and linux/arm64): `la
 | `PORT`        | 3000    |                                                          |
 | `CACHE_TTL`   | 300     | Seconds a finished feed is kept                          |
 | `CONTENT_TTL` | 3600    | Seconds details (user ids, tokens, ...) are kept         |
-| `BROWSER_POOL` | 2 | Chrome browsers that may run at once, for every browser feature (today the X password login). A launch beyond that waits for a free one |
+| `BROWSER_POOL` | 1 | Browsers that may run at once, for every browser feature (today the password logins). A launch beyond that waits for a free one. A free CloakBrowser key allows one: raise it only with a paid key |
 | `BROWSER_POOL_WAIT` | 120 | Seconds a launch waits for a free browser before `429` |
-| `BROWSER_HEADED` | auto | `1`/`0` forces a headed/headless browser; by default headed when a display (`DISPLAY`/`WAYLAND_DISPLAY`) is there. x.com refuses headless Chrome (403) |
+| `BROWSER_HEADED` | auto | `1`/`0` forces a headed/headless browser; by default headed when a display (`DISPLAY`/`WAYLAND_DISPLAY`) is there. x.com refuses headless browsers (403) |
 | `BROWSER_PROFILE_DIR` | system temp dir | Where the throwaway browser profiles are created (each one is deleted when its browser closes) |
-| `CHROME_BIN` | | Browser to run instead of the installed Google Chrome (e.g. `/usr/bin/chromium`) |
+| `CLOAKBROWSER_LICENSE_KEY` | | Key for [CloakBrowser](https://github.com/CloakHQ/CloakBrowser), needed by the browser features. A free one: `bunx cloakbrowser login` |
+| `CLOAKBROWSER_CACHE_DIR` | `~/.cloakbrowser` | Where the CloakBrowser binary (~200 MB) is downloaded on the first launch |
+| `CLOAKBROWSER_BINARY_PATH` | | Local browser binary to run instead of the downloaded one |
 
 The credential keys below and `PROXY_URI` may also be set as process env, they are the defaults for requests that bring none.
 
@@ -79,8 +81,6 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 | `/instagram/stories/:user`     | `INSTAGRAM_COOKIE`                                  | Current stories of a user                 |
 | `/instagram/highlights/:user`  | `INSTAGRAM_COOKIE`                                  | Highlighted stories of a user             |
 | `/instagram/tags/:tag`         | `INSTAGRAM_COOKIE`                                  | Top posts of a hashtag, without the `#`   |
-| `/instagram/p/:code`, `/instagram/reel/:code` | optional `INSTAGRAM_COOKIE` (needed for private) | One post or reel: caption, author, time, media |
-| `/instagram/read?url=`         | optional `INSTAGRAM_COOKIE` (needed for private)    | The same, from its link: `instagram.com/p/<code>`, `/reel/<code>`, `/reels/<code>`, `/tv/<code>` (also after `/<user>/`) |
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
@@ -111,18 +111,13 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 | `/facebook/photos/:id` | optional `FACEBOOK_COOKIE`                                        | Photos of a page or profile          |
 | `/facebook/search/:keyword` | `FACEBOOK_COOKIE`                                          | Posts matching a keyword, newest first |
 | `/facebook/reels/:id`  | optional `FACEBOOK_COOKIE`                                        | Reels of a page or profile           |
-| `/facebook/read?url=`  | optional `FACEBOOK_COOKIE` (needed for posts only a login may see) | One post from its link: text, author, time, image |
 
-`/facebook/read` and `/instagram/read` take the link of one post and answer a feed of that one item. Facebook links: `/<page>/posts/<id or pfbid>`, `permalink.php?story_fbid=&id=`, `story.php?story_fbid=&id=`, `watch?v=`, `/reel/<id>`, `/<page>/videos/<id>`, `photo?fbid=`, `/groups/<group>/posts|permalink/<id>`, `/share/p|r|v/<token>` and `fb.watch/<token>` on `facebook.com` (`www.`, `web.`, `m.`, `mbasic.`), `fb.com` and `fb.watch`. Any other host or link is `400` before anything is fetched, tracking parameters are dropped, and redirects are followed only while they stay on those hosts (the regional `web.facebook.com`, the target of a `fb.watch` or `/share/` link); a redirect anywhere else is `400`. A login wall is `503` (send the cookie), a post the page does not show is `404` with a cookie and `503` without. The text comes from the data the post page embeds, else from its `og:` tags. Instagram reads the page of the shortcode (and with a cookie the media API when the page does not carry it).
+One post is read with `/facebook/post/:id` and `/instagram/post/:id` (see Post details). A Facebook `:id` may be a percent-encoded link: `/<page>/posts/<id or pfbid>`, `permalink.php?story_fbid=&id=`, `story.php?story_fbid=&id=`, `watch?v=`, `/reel/<id>`, `/<page>/videos/<id>`, `photo?fbid=`, `/groups/<group>/posts|permalink/<id>`, `/share/p|r|v/<token>` and `fb.watch/<token>`. Any other host or link is `400` before anything is fetched, tracking parameters are dropped, and redirects are followed only while they stay on Facebook. A login wall is `503` (send the cookie).
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
      -H 'X-Gate-Config: {"FACEBOOK_COOKIE":"c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1"}' \
      'http://localhost:3000/facebook/group/613870175328566'
-
-curl -H 'Authorization: Bearer replace-with-a-long-random-string' -G \
-     --data-urlencode 'url=https://www.facebook.com/NASA/posts/pfbid02ukdz3ynYMM3xkYupKASQGyN8AQrUgMTNcZbZDAKYiA4hthB2ixHfr9hGzCuE4F9cl' \
-     'http://localhost:3000/facebook/read'
 ```
 
 ### TikTok
@@ -191,7 +186,6 @@ curl -H 'Authorization: Bearer change-me' 'http://localhost:3000/youtube/video/h
 }
 ```
 
-- The routes that answer a post as JSON Feed with one item (`/facebook/read?url=`, `/instagram/p/:code`, `/instagram/reel/:code`, `/instagram/read?url=`) stay as they are; these ones return the structured form with counters.
 - Fields the platform does not give are left out (`metrics` only holds the counters that exist). Also possible: `html`, `links`, `replyTo`, `quoted` (the quoted or reposted post, same shape), `language`.
 - `?raw=1` adds the platform object as `raw`, for when a field is missing from the normalized shape.
 - Errors as elsewhere: `400` bad id or URL, `404` not found or not visible, `503` credential needed or refused.
@@ -225,14 +219,15 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
 
 - **Renewed cookies** come back in the response header `X-Gate-Session` (same shape as `X-Gate-Config`). The caller stores them and sends them next time; the gateway keeps nothing.
 - **Session check**, `GET /<platform>/session`, always asks the platform: `200` alive, `503` expired or locked, `429` limited.
-- **Password login (X only)**, `POST /twitter/login`: runs X's web login with `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`, answering the 2FA challenge with `TWITTER_TOTP_SECRET` (base32) when X asks for it, and X's identity check ("verify it's you") with the username (or the email when the screen asks for one); the account's `PROXY_URI` is used for every step. The fresh cookie jar comes back in `X-Gate-Session` (`200`), so the caller does not need to paste cookies. The body is `{}`. An email confirmation-code or phone challenge is not supported (`503`). One login per account at a time and one per account per minute, beyond that `429`. Every step is a single attempt, never retried. The login drives X's web login page in the real Google Chrome (the old onboarding API flow no longer logs in), with a fresh throwaway profile that is deleted afterwards, so every login starts signed out. Without Docker, install Google Chrome (or Chromium, named by `CHROME_BIN`) and run the gateway where a display is available (or under `xvfb-run`): x.com refuses headless Chrome. At most `BROWSER_POOL` browsers run at once; a login beyond that waits for a free one (up to `BROWSER_POOL_WAIT` seconds, then `429`). The login uses Chrome's own user agent, not `TWITTER_USER_AGENT`; the cookies it returns still work with the account's usual user agent. Chrome needs a large `/dev/shm` in Docker: run the container with `--shm-size=1g` (compose: `shm_size: 1gb`). A SOCKS proxy with credentials cannot be used by the browser (`400`); use an http proxy or a SOCKS proxy without credentials.
+- **Password login (X)**, `POST /twitter/login`: runs X's web login with `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`, answering the 2FA challenge with `TWITTER_TOTP_SECRET` (base32) when X asks for it, and X's identity check ("verify it's you") with the username (or the email when the screen asks for one); the account's `PROXY_URI` is used for every step. The fresh cookie jar comes back in `X-Gate-Session` (`200`), so the caller does not need to paste cookies. The body is `{}`. An email confirmation-code or phone challenge is not supported (`503`). One login per account at a time and one per account per minute, beyond that `429`. Every step is a single attempt, never retried. The login drives X's web login page in [CloakBrowser](https://github.com/CloakHQ/CloakBrowser), a stealth Chromium (the old onboarding API flow no longer logs in), with a fresh throwaway profile that is deleted afterwards, so every login starts signed out. It needs `CLOAKBROWSER_LICENSE_KEY` (free ones exist). The browser's timezone follows the exit IP (the proxy's, else the server's): each launch asks a public IP echo service (ipify, AWS checkip or ifconfig.me), and a GeoIP database (~70 MB) is downloaded on first use. A browser that crashes or is killed keeps a free key's only session taken for up to 4 minutes. The binary is downloaded on the first launch, which therefore takes longer; in Docker keep it with a volume on `/home/bun/.cloakbrowser`. The binary has its [own license](https://github.com/CloakHQ/CloakBrowser/blob/main/BINARY-LICENSE.md): no redistribution, and serving third parties needs an OEM/SaaS license. Without Docker, run the gateway where a display is available (or under `xvfb-run`): x.com refuses headless browsers. At most `BROWSER_POOL` browsers run at once; a login beyond that waits for a free one (up to `BROWSER_POOL_WAIT` seconds, then `429`). The login uses the browser's own user agent, not `TWITTER_USER_AGENT`; the cookies it returns still work with the account's usual user agent. The browser needs a large `/dev/shm` in Docker: run the container with `--shm-size=1g` (compose: `shm_size: 1gb`).
+- **Password login (Instagram, Facebook, Threads)**, `POST /<platform>/login` with body `{}`: `<PLATFORM>_USERNAME`, `<PLATFORM>_PASSWORD` and, for a 2FA account, `<PLATFORM>_TOTP_SECRET` (base32, authenticator app only), for example `INSTAGRAM_USERNAME`. Facebook's username may be the numeric id, email or phone; Threads takes the Instagram account. The jar comes back as `<PLATFORM>_COOKIE` in `X-Gate-Session`. A check only a person can pass is reported as `503` and not worked around: a CAPTCHA, approval on a device already signed in, a checkpoint, or an emailed or texted code. The browser, proxy, pool and one-attempt-per-minute rules are those of the X login. Tried live: Instagram and Threads log in with 2FA (another Threads account was stopped by device approval); the test Facebook account was stopped by a CAPTCHA, so its 2FA and success steps are covered by scripted tests only.
 
 | Platform | Post | Comment / reply | Delete | Session | Login |
 | --- | --- | --- | --- | --- | --- |
 | X | `POST /twitter/tweet` (text, media, quote) | same route with `replyTo` | `DELETE /twitter/tweet/:id` | `GET /twitter/session` | `POST /twitter/login` |
-| Threads | `POST /threads/post` (text, image, video) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` | not supported |
-| Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` | not supported |
-| Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` | not supported |
+| Threads | `POST /threads/post` (text, image, video) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` | `POST /threads/login` |
+| Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` | `POST /facebook/login` |
+| Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` | `POST /instagram/login` |
 | TikTok | not supported | not supported | not supported | `GET /tiktok/session` | not supported |
 
 Reporting a post or an account: see [Report](#report) (X, Instagram, Facebook and Threads).
@@ -394,6 +389,7 @@ CONTENT_TTL=3600     # seconds details (user ids, tokens, ...) are cached
 | `TWITTER_USER_AGENT` | `Mozilla/5.0 (Macintosh; ...) Chrome/142.0.0.0 Safari/537.36` (the user agent of the browser the cookies came from; `sec-ch-ua*` headers are derived from it, Firefox/Safari send none) |
 | `TWITTER_USERNAME` / `TWITTER_PASSWORD` / `TWITTER_EMAIL` | Login credentials of the X account (`POST /twitter/login` only): the password plus the username or the email as the identifier |
 | `TWITTER_TOTP_SECRET` | `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ` (base32 secret of the account's 2FA authenticator, `POST /twitter/login` only; the 2FA code is computed at the moment X asks for it) |
+| `INSTAGRAM_USERNAME` / `INSTAGRAM_PASSWORD` / `INSTAGRAM_TOTP_SECRET` | Login credentials (`POST /instagram/login` only). The same three names with `FACEBOOK_` and `THREADS_` serve their login routes |
 | `PROXY_URI`          | `socks5h://user:pass@127.0.0.1:1080` or `http://user:pass@proxy.example.com:8080`                   |
 
 Example request per credential:

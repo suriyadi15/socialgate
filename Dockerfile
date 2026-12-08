@@ -5,22 +5,20 @@ RUN bun install --frozen-lockfile --production
 
 FROM oven/bun:1-slim
 WORKDIR /app
-ARG TARGETARCH
-ENV NODE_ENV=production PORT=3000
-# Every browser feature (src/browser.ts) drives the real Google Chrome, headed on the Xvfb display below: x.com refuses
-# headless Chrome with 403. Google ships no arm64 Linux build, so arm64 images use Debian's Chromium (found by path).
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg xvfb xauth fonts-liberation \
-    && if [ "$TARGETARCH" = "arm64" ]; then \
-        apt-get install -y --no-install-recommends chromium; \
-    else \
-        install -d -m 0755 /etc/apt/keyrings \
-        && curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /etc/apt/keyrings/google.gpg \
-        && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/google.gpg] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
-        && apt-get update && apt-get install -y --no-install-recommends google-chrome-stable; \
-    fi \
-    && apt-get purge -y curl gnupg && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
-# The sandbox needs user namespaces a container lacks
-ENV CHROME_NO_SANDBOX=1
+# Every browser feature (src/browser.ts) drives CloakBrowser, headed on the Xvfb display below: x.com refuses headless
+# browsers with 403. Only its system libraries are installed here: the binary itself may not be redistributed, so it is
+# downloaded on the first launch with the CLOAKBROWSER_LICENSE_KEY of whoever runs the container.
+ENV NODE_ENV=production PORT=3000 CLOAKBROWSER_CACHE_DIR=/home/bun/.cloakbrowser
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates xvfb xauth \
+    fonts-liberation fonts-noto-color-emoji fonts-freefont-ttf fonts-unifont fonts-ipafont-gothic fonts-wqy-zenhei \
+    fonts-tlwg-loma-otf \
+    libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libfontconfig1 \
+    libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 libpango-1.0-0 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 \
+    libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 libxshmfence1 libxss1 libxtst6 \
+    && rm -rf /var/lib/apt/lists/*
+# Keeps the downloaded binary (~200 MB) when mounted as a volume
+RUN install -d -o bun -g bun /home/bun/.cloakbrowser
+VOLUME /home/bun/.cloakbrowser
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
