@@ -12,9 +12,12 @@
     },
     "dependencies": {
         "cheerio": "^1.2.0",
+        "cloakbrowser": "^0.8.0",
         "hono": "^4.13.20",
         "linkedom": "0.18.15",
+        "mmdb-lib": "^3.0.5",
         "playwright-core": "^1.65.2",
+        "socks-proxy-agent": "^10.1.0",
         "tough-cookie": "^6.1.0",
         "x-client-transaction-id": "^0.3.3",
         "youtubei.js": "^18.3.0"

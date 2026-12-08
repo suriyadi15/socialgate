@@ -1,27 +1,28 @@
 /**
- * The real Chrome browser (driven through Playwright) for every feature of the gateway that needs one: today the X
- * password login, later others. Every browser use goes through `launchPage`, so they all share the same rules:
+ * The browser of every feature of the gateway that needs one: today the password logins (X, Instagram, Facebook,
+ * Threads). Every browser use goes through `launchPage`, so they all share the same rules:
  *
- * - Real Google Chrome (`channel: 'chrome'`), else a system Chromium (`CHROME_BIN` names one explicitly). X blocks
- *   Playwright's own "test" Chromium and headless Chrome more readily than the browser people use.
+ * - CloakBrowser (a stealth Chromium driven through Playwright). Its binary is downloaded on the first launch, which
+ *   needs a license key (`CLOAKBROWSER_LICENSE_KEY`, free ones exist); `CLOAKBROWSER_BINARY_PATH` names a local
+ *   binary instead.
  * - Headed whenever a display is there (`DISPLAY`/`WAYLAND_DISPLAY`; the Docker image runs under Xvfb), because
- *   x.com answers headless Chrome with 403. `BROWSER_HEADED=1`/`0` forces it.
+ *   x.com answers headless browsers with 403. `BROWSER_HEADED=1`/`0` forces it.
  * - A throwaway profile per launch: a fresh folder (under `BROWSER_PROFILE_DIR`, else the system temp dir) that is
  *   deleted when the page closes. Nothing carries over between calls, so no session has to be reset.
- * - A pool: at most `BROWSER_POOL` browsers (default 2) run at once, across every feature. A launch beyond that
- *   waits for a free slot, up to `BROWSER_POOL_WAIT` seconds (default 120), then fails with 429.
+ * - A pool: at most `BROWSER_POOL` browsers (default 1, what a free CloakBrowser key allows) run at once, across
+ *   every feature. A launch beyond that waits for a free slot, up to `BROWSER_POOL_WAIT` seconds (default 120), then fails with 429.
  *
  * Callers only see the small `BrowserPage` surface below, so the tests swap the browser for a script
  * (`setBrowserLauncher`). Nothing in here knows about a particular platform.
  */
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { chromium } from 'playwright-core';
-import type { BrowserContext, LaunchOptions, Page } from 'playwright-core';
+import { launchPersistentContext } from 'cloakbrowser';
+import type { BrowserContext, Page } from 'playwright-core';
 
-import { badRequest, HttpError } from './errors';
+import { HttpError } from './errors';
 
 export type BrowserOptions = { proxy?: string };
 export type BrowserCookie = { name: string; value: string; domain: string };
@@ -65,6 +66,8 @@ export type BrowserPage = {
     /** Called for every request of the page that fails without a response. */
     onRequestFailed(listener: (event: NetworkEvent) => void): void;
     cookies(): Promise<BrowserCookie[]>;
+    /** The address the page is on now. */
+    url(): string;
     /** Closes the browser, deletes its throwaway profile and frees its pool slot. */
     close(): Promise<void>;
 };
@@ -72,28 +75,24 @@ export type BrowserPage = {
 export type BrowserLauncher = (options: BrowserOptions) => Promise<BrowserPage>;
 
 /**
- * Playwright's proxy setting. Chrome cannot authenticate to a SOCKS proxy: such a proxy is refused (400) rather
- * than silently bypassed. socks5h becomes socks5 (Chrome resolves names through a SOCKS5 proxy anyway).
+ * The proxy as CloakBrowser takes it: a URL, credentials included (SOCKS5 ones too). socks5h becomes socks5 (the
+ * browser resolves names through a SOCKS5 proxy anyway).
  */
-export const proxySettings = (proxy: string | undefined): { server: string; username?: string; password?: string } | undefined => {
+export const proxySettings = (proxy: string | undefined): string | undefined => {
     if (!proxy) {
         return undefined;
     }
     const url = new URL(proxy);
     const scheme = url.protocol === 'socks5h:' ? 'socks5' : url.protocol.slice(0, -1);
-    const username = decodeURIComponent(url.username);
-    const password = decodeURIComponent(url.password);
-    if (scheme.startsWith('socks') && (username || password)) {
-        throw badRequest('PROXY_URI: the browser cannot authenticate to a SOCKS proxy, use an http proxy or one without credentials.');
-    }
-    return username || password ? { server: `${scheme}://${url.host}`, username, password } : { server: `${scheme}://${url.host}` };
+    const auth = url.username || url.password ? `${url.username}:${url.password}@` : '';
+    return `${scheme}://${auth}${url.host}`;
 };
 
 // ---------------------------------------------------------------------------------------------------------------
 // Throwaway profiles
 // ---------------------------------------------------------------------------------------------------------------
 
-const profilePrefix = 'socialgate-chrome-';
+const profilePrefix = 'socialgate-cloak-';
 const staleProfileMs = 60 * 60_000;
 let swept = false;
 
@@ -161,6 +160,12 @@ const firstVisible = async (page: Page, selectors: string[]) => {
     return undefined;
 };
 
+/**
+ * Waits in Node, not with page.waitForTimeout(): that one sends commands to the browser, which bot detection can see
+ * (CloakBrowser's README).
+ */
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 /** A whole number in [min, max]. */
 const between = (min: number, max: number): number => min + Math.floor(Math.random() * (max - min + 1));
 
@@ -169,7 +174,7 @@ const typeLikeAPerson = async (page: Page, value: string): Promise<void> => {
     for (const char of value) {
         // delay = how long the key is held down, uneven as well
         await page.keyboard.type(char, { delay: between(30, 90) });
-        await page.waitForTimeout(Math.random() < 0.1 ? between(350, 900) : between(110, 260));
+        await sleep(Math.random() < 0.1 ? between(350, 900) : between(110, 260));
     }
 };
 
@@ -195,7 +200,7 @@ const wanderOn = async (page: Page, ms: number): Promise<void> => {
         } catch {
             return; // the page navigated or closed: nothing to wander over
         }
-        await page.waitForTimeout(between(300, 1_200));
+        await sleep(between(300, 1_200));
     }
 };
 
@@ -226,7 +231,7 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
         }
         await approach(page, locator);
         await locator.click();
-        await page.waitForTimeout(between(150, 400));
+        await sleep(between(150, 400));
         await typeLikeAPerson(page, value);
     },
     async click(selectors) {
@@ -244,12 +249,12 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
     },
     async press(key) {
         // A short look over what was typed before submitting it
-        await page.waitForTimeout(between(300, 900));
+        await sleep(between(300, 900));
         await page.keyboard.press(key);
     },
     async submit(buttons) {
         // A short look over what was typed before submitting it
-        await page.waitForTimeout(between(400, 1_100));
+        await sleep(between(400, 1_100));
         const button = await firstVisible(page, buttons);
         if (button) {
             try {
@@ -263,7 +268,7 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
         await page.keyboard.press('Enter');
     },
     async pause(ms) {
-        await page.waitForTimeout(ms);
+        await sleep(ms);
     },
     async wander(ms) {
         await wanderOn(page, ms);
@@ -280,7 +285,7 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
                 }
             }
             // Not too often: each check is a round trip into the page
-            await page.waitForTimeout(between(500, 800));
+            await sleep(between(500, 800));
         }
         return undefined;
     },
@@ -307,6 +312,9 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
             listener({ url: request.url(), method: request.method(), resourceType: request.resourceType(), errorText: request.failure()?.errorText });
         });
     },
+    url() {
+        return page.url();
+    },
     async cookies() {
         return (await context.cookies()).map(({ name, value, domain }) => ({ name, value, domain }));
     },
@@ -316,67 +324,40 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Chrome
+// CloakBrowser
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Headed when a display is there (x.com refuses headless Chrome with 403); BROWSER_HEADED=1/0 forces it. */
+/** Headed when a display is there (x.com refuses headless browsers with 403); BROWSER_HEADED=1/0 forces it. */
 const isHeaded = (): boolean =>
     process.env.BROWSER_HEADED ? process.env.BROWSER_HEADED === '1' : Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 
-/** The system Chromium builds tried when Google Chrome is not installed. */
-const systemChromium = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium'];
-
-/** The browsers to try, in order: CHROME_BIN alone when set, else Google Chrome, then a system Chromium. */
-const candidates = (): { label: string; options: LaunchOptions }[] => {
-    if (process.env.CHROME_BIN) {
-        return [{ label: `CHROME_BIN (${process.env.CHROME_BIN})`, options: { executablePath: process.env.CHROME_BIN } }];
-    }
-    return [
-        { label: 'Google Chrome', options: { channel: 'chrome' } },
-        ...systemChromium.filter((path) => existsSync(path)).map((path) => ({ label: `Chromium (${path})`, options: { executablePath: path } })),
-    ];
-};
-
-export const launchChrome: BrowserLauncher = async ({ proxy }) => {
-    const proxyConfig = proxySettings(proxy);
+export const launchCloak: BrowserLauncher = async ({ proxy }) => {
+    const proxyUrl = proxySettings(proxy);
     const headed = isHeaded();
     const dir = createProfile();
-    let context: BrowserContext | undefined;
-    let label = '';
-    let lastError: unknown;
-    for (const candidate of candidates()) {
-        try {
-            context = await chromium.launchPersistentContext(dir, {
-                ...candidate.options,
-                headless: !headed,
-                // The real window size, as a person's browser has
-                viewport: null,
-                // Login steps match the sites' English labels
-                locale: 'en-US',
-                proxy: proxyConfig,
-                // A container has no user namespaces for Chrome's sandbox (the Docker image sets CHROME_NO_SANDBOX=1)
-                chromiumSandbox: process.env.CHROME_NO_SANDBOX !== '1',
-                timeout: 30_000,
-                args: [
-                    '--disable-blink-features=AutomationControlled',
-                    '--disable-gpu',
-                    // Chrome in Docker crashes easily without a large /dev/shm
-                    '--disable-dev-shm-usage',
-                    '--window-size=1280,900',
-                ],
-            });
-            label = candidate.label;
-            break;
-        } catch (error) {
-            lastError = error;
-        }
-    }
-    if (!context) {
+    let context: BrowserContext;
+    try {
+        // CloakBrowser adds its own stealth arguments (fingerprint seed, --no-sandbox) and drops --enable-automation
+        context = await launchPersistentContext({
+            userDataDir: dir,
+            headless: !headed,
+            // Login steps match the sites' English labels
+            locale: 'en-US',
+            proxy: proxyUrl,
+            // Timezone of the exit IP (the proxy's, else this machine's): a container's UTC gives it away. The first
+            // launch downloads a GeoIP database; each launch asks an IP echo service for the exit IP
+            geoip: true,
+            // Chromium in Docker crashes easily without a large /dev/shm
+            args: ['--disable-dev-shm-usage'],
+            launchOptions: { timeout: 30_000 },
+        });
+    } catch (error) {
         removeProfile(dir);
-        const reason = lastError ? `: ${(lastError as Error).message.split('\n')[0]!.slice(0, 200)}` : '';
-        throw new HttpError(502, `Chrome could not start (install Google Chrome or Chromium, or name one with CHROME_BIN)${reason}`);
+        // The message may quote the command line: never pass the proxy's credentials on
+        const reason = (error as Error).message.split('\n')[0]!.replace(/\/\/[^/\s]*@/g, '//').slice(0, 200);
+        throw new HttpError(502, `CloakBrowser could not start (is CLOAKBROWSER_LICENSE_KEY set?): ${reason}`);
     }
-    console.log(`[browser] ${label}, ${headed ? 'headed' : 'headless (x.com may refuse it with 403)'}`);
+    console.log(`[browser] CloakBrowser, ${headed ? 'headed' : 'headless (x.com may refuse it with 403)'}`);
     const closeAll = async () => {
         await context.close().catch(() => undefined);
         removeProfile(dir);
@@ -387,7 +368,7 @@ export const launchChrome: BrowserLauncher = async ({ proxy }) => {
         return wrap(context, page, closeAll);
     } catch (error) {
         await closeAll();
-        throw new HttpError(502, `Chrome could not open a page: ${(error as Error).message.slice(0, 200)}`);
+        throw new HttpError(502, `CloakBrowser could not open a page: ${(error as Error).message.slice(0, 200)}`);
     }
 };
 
@@ -397,7 +378,7 @@ export const launchChrome: BrowserLauncher = async ({ proxy }) => {
 
 const poolSize = (): number => {
     const size = Number(process.env.BROWSER_POOL);
-    return Number.isInteger(size) && size > 0 ? size : 2;
+    return Number.isInteger(size) && size > 0 ? size : 1;
 };
 
 const poolWaitMs = (): number => {
@@ -455,9 +436,9 @@ export const resetBrowserPool = (): void => {
     waiting.length = 0;
 };
 
-let launcher: BrowserLauncher = launchChrome;
+let launcher: BrowserLauncher = launchCloak;
 
-/** Test hook: replace the browser (a launch is otherwise a real Chrome session). */
+/** Test hook: replace the browser (a launch is otherwise a real browser session). */
 export const setBrowserLauncher = (next: BrowserLauncher): void => {
     launcher = next;
 };

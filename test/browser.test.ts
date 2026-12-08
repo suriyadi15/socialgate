@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, test } from 'bun:test';
 
-import { createProfile, launchChrome, launchPage, removeProfile, resetBrowserPool, setBrowserLauncher, sweepProfiles } from '../src/browser';
+import { createProfile, launchCloak, launchPage, removeProfile, resetBrowserPool, setBrowserLauncher, sweepProfiles } from '../src/browser';
 import type { BrowserPage } from '../src/browser';
 import { HttpError } from '../src/errors';
 
@@ -13,7 +13,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 describe('browser pool', () => {
     afterEach(() => {
         resetBrowserPool();
-        setBrowserLauncher(launchChrome);
+        setBrowserLauncher(launchCloak);
         delete process.env.BROWSER_POOL;
         delete process.env.BROWSER_POOL_WAIT;
     });
@@ -59,17 +59,16 @@ describe('browser pool', () => {
         await Promise.all(pages.map((page) => page.close()));
     });
 
-    test('the default pool is 2', async () => {
+    test('the default pool is 1', async () => {
         const state = counting();
-        const pages = await Promise.all([launchPage({}), launchPage({})]);
-        let third = false;
-        const waiting = launchPage({}).then((page) => ((third = true), page));
+        const first = await launchPage({});
+        let second = false;
+        const waiting = launchPage({}).then((page) => ((second = true), page));
         await tick();
-        expect(third).toBe(false);
-        await pages[0]!.close();
+        expect(second).toBe(false);
+        await first.close();
         await (await waiting).close();
-        await pages[1]!.close();
-        expect(state.peak).toBe(2);
+        expect(state.peak).toBe(1);
     });
 
     test('429 when no browser frees up within BROWSER_POOL_WAIT', async () => {
@@ -137,8 +136,8 @@ describe('throwaway profiles', () => {
     }));
 
     test('leftovers older than an hour are swept, fresh ones and other folders kept', () => withRoot((root) => {
-        const old = join(root, 'socialgate-chrome-old');
-        const fresh = join(root, 'socialgate-chrome-new');
+        const old = join(root, 'socialgate-cloak-old');
+        const fresh = join(root, 'socialgate-cloak-new');
         const other = join(root, 'something-else');
         for (const dir of [old, fresh, other]) {
             mkdirSync(dir);

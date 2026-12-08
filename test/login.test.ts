@@ -4,7 +4,7 @@ import { createApp } from '../src/app';
 import { clearCache } from '../src/cache';
 import { parseConfigHeader, runWithEnv } from '../src/context';
 import { HttpError } from '../src/errors';
-import { launchChrome, proxySettings, resetBrowserPool, setBrowserLauncher } from '../src/browser';
+import { launchCloak, proxySettings, resetBrowserPool, setBrowserLauncher } from '../src/browser';
 import type { BrowserCookie, BrowserOptions, BrowserPage } from '../src/browser';
 import { rateLimitOf, refusedLoginCall, resetLoginGuards, loginTwitter } from '../src/platforms/twitter-login';
 import { base32Decode, totpNow } from '../src/totp';
@@ -50,7 +50,7 @@ describe('POST /twitter/login', () => {
         clearCache();
         resetLoginGuards();
         resetBrowserPool();
-        setBrowserLauncher(launchChrome);
+        setBrowserLauncher(launchCloak);
         delete process.env.BROWSER_POOL;
     });
 
@@ -91,6 +91,7 @@ describe('POST /twitter/login', () => {
                 },
                 onRequestFailed: () => undefined,
                 cookies: async () => cookies,
+                url: () => 'https://x.com/',
                 close: async () => void seen.closed++,
             };
             return page;
@@ -289,14 +290,14 @@ describe('POST /twitter/login', () => {
 });
 
 describe('browser proxy settings', () => {
-    test('http credentials go to the proxy setting, not the server URL', () => {
-        expect(proxySettings('http://u:p%40ss@h:8080')).toEqual({ server: 'http://h:8080', username: 'u', password: 'p@ss' });
+    test('http credentials stay in the proxy URL, percent-encoded', () => {
+        expect(proxySettings('http://u:p%40ss@h:8080')).toBe('http://u:p%40ss@h:8080');
     });
-    test('socks5h maps to socks5, without credentials', () => {
-        expect(proxySettings('socks5h://h:1080')).toEqual({ server: 'socks5://h:1080' });
+    test('socks5h maps to socks5', () => {
+        expect(proxySettings('socks5h://h:1080')).toBe('socks5://h:1080');
     });
-    test('a SOCKS proxy with credentials is refused', () => {
-        expect(() => proxySettings('socks5h://u:p@h:1080')).toThrow(/SOCKS/);
+    test('a SOCKS proxy with credentials is passed on', () => {
+        expect(proxySettings('socks5h://u:p@h:1080')).toBe('socks5://u:p@h:1080');
     });
     test('no proxy, no setting', () => {
         expect(proxySettings(undefined)).toBeUndefined();

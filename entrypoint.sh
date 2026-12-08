@@ -3,7 +3,7 @@
 set -e
 n=99
 while [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ]; do n=$((n + 1)); done
-Xvfb ":$n" -screen 0 1280x900x24 -nolisten tcp &
+Xvfb ":$n" -screen 0 1920x1080x24 -nolisten tcp &
 for _ in $(seq 1 50); do
     [ -S "/tmp/.X11-unix/X$n" ] && break
     sleep 0.1
