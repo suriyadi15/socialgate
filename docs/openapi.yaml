@@ -182,6 +182,60 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Report' }
         default: { $ref: '#/components/responses/Error' }
+  /facebook/report:
+    post:
+      tags: [Facebook]
+      summary: Start a report of a post, reel, video or account (profile or Page)
+      description: Opens Facebook's own report flow and answers its first question. Choosing a last-level option (Spam, ...) submits the report.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportStart' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
+  /facebook/report/next:
+    post:
+      tags: [Facebook]
+      summary: Answer a step of a report
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportNext' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/report:
+    post:
+      tags: [Threads]
+      summary: Start a report of a post or account
+      description: Opens Threads' own report flow and answers its first question. Choosing a last-level option (Spam, ...) submits the report.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportStart' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
+  /threads/report/next:
+    post:
+      tags: [Threads]
+      summary: Answer a step of a report
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportNext' }
+      responses:
+        '200': { $ref: '#/components/responses/Report' }
+        default: { $ref: '#/components/responses/Error' }
   /twitter/tweet/{id}:
     delete:
       tags: [X]
