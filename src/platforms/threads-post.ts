@@ -9,8 +9,8 @@ import { mp4Info } from './mp4-info';
 import { shortcodeToId } from './shortcode';
 import { loadMedia, type MediaInput } from './twitter-post';
 
-const base = 'https://www.threads.com';
-const appId = '238260118697367';
+export const base = 'https://www.threads.com';
+export const appId = '238260118697367';
 
 export type PostInput = { text: string; replyTo?: string; media?: MediaInput[] };
 
@@ -68,7 +68,7 @@ export const buildThreadsForm = (input: PostInput, uploadId: string, sessionId: 
 
 const cookieValue = (cookie: string, name: string) => new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(cookie)?.[1];
 
-const requireCookie = () => {
+export const requireCookie = () => {
     const cookie = getEnv('THREADS_COOKIE');
     if (!cookie) {
         throw needsCredential('Threads posting needs THREADS_COOKIE.');
@@ -77,7 +77,7 @@ const requireCookie = () => {
 };
 
 /** Ambil csrftoken + lsd dari halaman beranda; cookie yang diperbarui dicatat ke X-Gate-Session. */
-const webTokens = async (cookie: string) => {
+export const webTokens = async (cookie: string) => {
     const response = await request(`${base}/`, { headers: { cookie } });
     if (response.status === 401 || response.status === 403 || new URL(response.url || base).pathname.startsWith('/login')) {
         throw needsCredential('Threads refused THREADS_COOKIE, it is expired or blocked.');
@@ -86,6 +86,7 @@ const webTokens = async (cookie: string) => {
     const lsd = /"LSD",\[\],\{"token":"([^"]+)"/.exec(html)?.[1];
     const dtsg = /"DTSGInitialData",\[\],\{"token":"([^"]+)"/.exec(html)?.[1];
     const rev = /"client_revision":(\d+)/.exec(html)?.[1];
+    const bkv = /"WebBloksVersioningID",\[\],\{"versioningID":"(\w+)"/.exec(html)?.[1];
     let csrf = cookieValue(cookie, 'csrftoken');
     let next = cookie;
     for (const set of response.headers.getSetCookie()) {
@@ -109,10 +110,10 @@ const webTokens = async (cookie: string) => {
     if (next !== cookie) {
         recordSession({ THREADS_COOKIE: next });
     }
-    return { cookie: next, csrf, lsd, dtsg, rev };
+    return { cookie: next, csrf, lsd, dtsg, rev, bkv };
 };
 
-const headersOf = (t: { cookie: string; csrf: string; lsd: string; dtsg?: string; rev?: string }) => ({
+export const headersOf = (t: { cookie: string; csrf: string; lsd: string; dtsg?: string; rev?: string }) => ({
     accept: '*/*',
     'content-type': 'application/x-www-form-urlencoded',
     origin: base,

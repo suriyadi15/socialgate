@@ -5,6 +5,7 @@ import { HttpError } from '../src/errors';
 import { decodeState, encodeState } from '../src/report';
 import { kindOf as igKind, parseFrx, profileIdOf, usernameOf } from '../src/platforms/instagram-report';
 import { kindOf as fbKind, nextReportFacebook, parseFrx as parseFb } from '../src/platforms/facebook-report';
+import { kindOf as thKind, parseScreen, usernameOf as thUser } from '../src/platforms/threads-report';
 import { buildSubtaskInput, kindOf, parseFlow } from '../src/platforms/twitter-report';
 
 const app = createApp('k');
@@ -225,5 +226,48 @@ describe('Facebook report flow', () => {
         expect((await post('/facebook/report', '{"target":"1153551150767911"}', { authorization: 'Bearer k' })).status).toBe(503);
         expect((await post('/facebook/report', '{}')).status).toBe(400);
         expect((await post('/facebook/report/next', '{"state":"nope","choices":["a"]}')).status).toBe(400);
+    });
+});
+
+describe('Threads report flow', () => {
+    // a Bloks screen as the page gets it: quotes inside the expressions are escaped
+    const state = (c: string) => `QVR${c.repeat(120)}=`;
+    const option = (tags: string[], label: string, s: string) =>
+        `...\\"${s}\\" 36707139 (eud 1819)))` +
+        ` (f4i (dkc \\"tags\\") (dkc (dkc ${tags.map((t) => `\\"${t}\\"`).join(' ')})))))))) (fgy 303960177 0 \\"tag_click_0\\" (fom 13747 35 \\"{\\\\\\"tag_type\\\\\\":\\\\\\"${tags[0]}\\\\\\"}\\"))))"` +
+        `,"\\u3417":{")":"${label}"}}`;
+    const screen = `for (;;);{"payload":{"\\u341b":{"&":"Why are you reporting this?","*":"16sp"}}}` + option(['ig_spam_v3', 'ig_report_account'], "It's spam", state('a')) + option(['ig_report_account'], 'Report Account', state('b'));
+
+    test('options, their tags and their states come out of the screen', () => {
+        const answer = parseScreen(screen, 'post') as any;
+        expect(answer.step.title).toBe('Why are you reporting this?');
+        expect(answer.step.options).toEqual([
+            { id: 'ig_spam_v3', label: "It's spam" },
+            { id: 'ig_report_account', label: 'Report Account' },
+        ]);
+        const kept = decodeState<any>(answer.state, 'threads');
+        expect(kept.s).toEqual([state('a'), state('b')]);
+        expect(kept.o[0]).toEqual(['ig_spam_v3', "It's spam", 0, ['ig_spam_v3', 'ig_report_account']]);
+    });
+
+    test('the thank-you screen is the end, a screen with no options is not', () => {
+        const done = parseScreen('{"payload":{"\\u341b":{"&":"Thanks for your feedback"}} frx_post_report_process_timeline', 'post');
+        expect(done).toEqual({ done: true, message: 'Thanks for your feedback' });
+        expect(() => parseScreen('{"payload":{}} frx_feedback_submitted', 'post')).toThrow(HttpError);
+    });
+
+    test('kind and username from the target', () => {
+        expect(thKind('https://www.threads.com/share/Gw4IPIe2t')).toBe('post');
+        expect(thKind('https://www.threads.com/@andilesprivat/post/DglQE1NI1sp')).toBe('post');
+        expect(thKind('https://www.threads.com/@andilesprivat')).toBe('account');
+        expect(thUser('https://www.threads.com/@andilesprivat?xmt=1')).toBe('andilesprivat');
+        expect(thUser('@andilesprivat')).toBe('andilesprivat');
+    });
+
+    test('503 without a credential, 400 on a bad body', async () => {
+        const post = (path: string, body: string, h: Record<string, string> = headers) => app.request(path, { method: 'POST', headers: h, body });
+        expect((await post('/threads/report', '{"target":"@nasa"}', { authorization: 'Bearer k' })).status).toBe(503);
+        expect((await post('/threads/report', '{}')).status).toBe(400);
+        expect((await post('/threads/report/next', '{"state":"nope","choices":["a"]}')).status).toBe(400);
     });
 });

@@ -1,6 +1,7 @@
 import { getInstagramSession } from '../platforms/instagram';
 import { deleteInstagram, postInstagram } from '../platforms/instagram-post';
 import { getThreadsSession } from '../platforms/threads';
+import { nextReportThreads, startReportThreads } from '../platforms/threads-report';
 import { deleteThreads, postThreads } from '../platforms/threads-post';
 import { getTiktokSession } from '../platforms/tiktok';
 import { getFacebookSession } from '../platforms/facebook';
@@ -95,6 +96,8 @@ export const actions: Record<string, ActionRoutes> = {
         '/session': { GET: () => getThreadsSession() },
         '/post': { POST: ({ body }) => postThreads(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteThreads(params.id) },
+        '/report': { POST: ({ body }) => startReportThreads(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportThreads(asReportNext(body)) },
     },
     tiktok: { '/session': { GET: () => getTiktokSession() } },
 };
