@@ -4,6 +4,7 @@ import { createApp } from '../src/app';
 import { HttpError } from '../src/errors';
 import { decodeState, encodeState } from '../src/report';
 import { kindOf as igKind, parseFrx, profileIdOf, usernameOf } from '../src/platforms/instagram-report';
+import { kindOf as fbKind, nextReportFacebook, parseFrx as parseFb } from '../src/platforms/facebook-report';
 import { buildSubtaskInput, kindOf, parseFlow } from '../src/platforms/twitter-report';
 
 const app = createApp('k');
@@ -164,5 +165,65 @@ describe('Instagram report flow', () => {
         expect((await post('/instagram/report', '{"target":"@nasa"}', { authorization: 'Bearer k' })).status).toBe(503);
         expect((await post('/instagram/report', '{}', ig)).status).toBe(400);
         expect((await post('/instagram/report/next', '{"state":"nope","choices":["a"]}', ig)).status).toBe(400);
+    });
+});
+
+describe('Facebook report flow', () => {
+    const tag = (type: string, title: string, followup: any[] = []) => ({ type, title: { text: title }, followup: { tags: followup, title: { text: '' } } });
+    const screen = {
+        data: {
+            ixt_content_trigger: {
+                screen: {
+                    view_model: {
+                        __typename: 'FRXTagSelectionScreenViewModel',
+                        serialized_state: 'SER',
+                        context: JSON.stringify({ screen_type: 'frx_tag_selection_screen', reportable_ent_token: '115' }),
+                        title: { text: 'Why are you reporting this reel?' },
+                        subtitle: { text: 'Do not wait.' },
+                        tags: [tag('MISLEADING', 'Scam or false', [tag('MISLEADING_SPAM', 'Spam'), tag('MISLEADING_FALSE', 'False information')]), tag('OTHER', 'Other')],
+                    },
+                },
+            },
+        },
+    };
+
+    test('the first screen becomes a step and the tree goes in the state', () => {
+        const answer = parseFb(screen, 'post') as any;
+        expect(answer.step).toEqual({ id: 'frx_tag_selection_screen', type: 'single', title: 'Why are you reporting this reel?', subtitle: 'Do not wait.', options: [{ id: 'MISLEADING', label: 'Scam or false' }, { id: 'OTHER', label: 'Other' }] });
+        expect(decodeState(answer.state, 'facebook')).toMatchObject({ s: 'SER', k: 'post', w: [] });
+    });
+
+    test('the confirmation screen is the end', () => {
+        const done = parseFb({ data: { ixt_screen_next: { view_model: { __typename: 'FRXConfirmationScreenViewModel', title: { text: 'Thanks.' } } } } }, 'post');
+        expect(done).toEqual({ done: true, message: 'Thanks.' });
+    });
+
+    test('an unknown screen or an error is not taken for the end', () => {
+        expect(() => parseFb({ data: { ixt_screen_next: { view_model: { __typename: 'FRXSomethingNew' } } } }, 'post')).toThrow(HttpError);
+        expect(() => parseFb({ errors: [{ message: 'nope' }] }, 'post')).toThrow(HttpError);
+    });
+
+    test('going down a tag needs no call, a wrong option is 400', async () => {
+        const first = parseFb(screen, 'post') as any;
+        const down = (await nextReportFacebook({ state: first.state, choices: ['MISLEADING'] })) as any;
+        expect(down.step.options.map((o: any) => o.id)).toEqual(['MISLEADING_SPAM', 'MISLEADING_FALSE']);
+        expect(decodeState(down.state, 'facebook')).toMatchObject({ w: ['MISLEADING'] });
+        await expect(nextReportFacebook({ state: first.state, choices: ['MISLEADING_SPAM'] })).rejects.toThrow(HttpError);
+        await expect(nextReportFacebook({ state: first.state, choices: [] })).rejects.toThrow(HttpError);
+    });
+
+    test('kind from the shape of the target', () => {
+        expect(fbKind('https://www.facebook.com/reel/1153551150767911')).toBe('post');
+        expect(fbKind('https://www.facebook.com/share/r/1JUaMt5XCa/')).toBe('post');
+        expect(fbKind('https://www.facebook.com/profile.php?id=61550111818023')).toBe('account');
+        expect(fbKind('https://www.facebook.com/share/1NCAzjhVFR/')).toBe('account');
+        expect(fbKind('61550111818023', 'account')).toBe('account');
+    });
+
+    test('503 without a credential, 400 on a bad body', async () => {
+        const post = (path: string, body: string, h: Record<string, string> = headers) => app.request(path, { method: 'POST', headers: h, body });
+        expect((await post('/facebook/report', '{"target":"1153551150767911"}', { authorization: 'Bearer k' })).status).toBe(503);
+        expect((await post('/facebook/report', '{}')).status).toBe(400);
+        expect((await post('/facebook/report/next', '{"state":"nope","choices":["a"]}')).status).toBe(400);
     });
 });

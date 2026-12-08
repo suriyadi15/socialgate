@@ -235,11 +235,11 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
 | Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` | not supported |
 | TikTok | not supported | not supported | not supported | `GET /tiktok/session` | not supported |
 
-Reporting a post or an account: see [Report](#report) (X and Instagram for now).
+Reporting a post or an account: see [Report](#report) (X, Instagram and Facebook for now).
 
 ### Report
 
-`POST /<platform>/report` starts a report of a post or an account (`/twitter/...`, `/instagram/...`) and `POST /<platform>/report/next` answers the question the platform asks. The gateway only relays the platform's own report flow, so the questions and options are X's, and nothing is stored: what the next call needs travels in `state`.
+`POST /<platform>/report` starts a report of a post or an account (`/twitter/...`, `/instagram/...`, `/facebook/...`) and `POST /<platform>/report/next` answers the question the platform asks. The gateway only relays the platform's own report flow, so the questions and options are X's, and nothing is stored: what the next call needs travels in `state`.
 
 ```bash
 # 1. start: a tweet (URL or id) or an account (@name or profile URL); `kind` ("post" or "account") overrides the guess
@@ -254,6 +254,7 @@ curl -X POST http://localhost:3000/twitter/report/next ... -d '{"state":"...","c
 - A step has `type`: `single` (pick exactly one id of `options`), `multi` (one or more), `text` (send `text`) or `info` (nothing to choose, send `choices: []` to go on).
 - **A choice can already submit the report.** On X the category screen of a tweet report ends the flow after one choice (Spam, Hate/Abuse, ...), so treat every `/report/next` as a write. The first call only reads, and `done: true` means X accepted the report.
 - Instagram: `target` is a post or reel URL (or media id) or an account (@name or profile URL); the options are Instagram's `tag_type`s and a choice at the last level (for example `ig_spam_v3`, `misleading_annoying_or_scam-annoying_or_spam`) submits the report, there is no separate submit call. Credential `INSTAGRAM_COOKIE`.
+- Facebook: `target` is a post, reel or video URL (`/share/…` links and `pfbid` ids are resolved), a numeric id, or an account (profile or Page: `profile.php?id=`, a name, a `/share/…` link). The first answer carries the whole question tree: going down a tag needs no call, and choosing a last-level tag (for example `MISLEADING_ANNOYING_OR_SCAM_ANNOYING_OR_SPAM`) submits the report. An account report may ask again ("something about this Page" or "a specific post"). Credential `FACEBOOK_COOKIE`.
 - Never cached, never retried; an old or foreign `state` is `400`. Errors map like the other write routes (`503` credential refused, `429` limited, `404` tweet or account not found).
 
 ### Request bodies

@@ -4,6 +4,7 @@ import { getThreadsSession } from '../platforms/threads';
 import { deleteThreads, postThreads } from '../platforms/threads-post';
 import { getTiktokSession } from '../platforms/tiktok';
 import { getFacebookSession } from '../platforms/facebook';
+import { nextReportFacebook, startReportFacebook } from '../platforms/facebook-report';
 import { deleteFacebook, postFacebook } from '../platforms/facebook-post';
 import { getSession as getTwitterSession } from '../platforms/twitter-post';
 import { deleteTweet, getMe, postTweet } from '../platforms/twitter-post';
@@ -87,6 +88,8 @@ export const actions: Record<string, ActionRoutes> = {
         '/session': { GET: () => getFacebookSession() },
         '/post': { POST: ({ body }) => postFacebook(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteFacebook(params.id) },
+        '/report': { POST: ({ body }) => startReportFacebook(asReportStart(body)) },
+        '/report/next': { POST: ({ body }) => nextReportFacebook(asReportNext(body)) },
     },
     threads: {
         '/session': { GET: () => getThreadsSession() },
