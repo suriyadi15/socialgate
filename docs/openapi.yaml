@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: socialgate write API
-  version: 0.7.0
+  version: 0.10.0
   description: |
     Posting, commenting, deleting and session checks for X, Threads, Facebook and Instagram, using the
     logged-in web session (cookie) of an account. Feed routes (JSON Feed) are documented in the README.

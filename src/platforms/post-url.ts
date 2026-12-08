@@ -1,9 +1,8 @@
-// Links to one Facebook or Instagram post: which hosts and paths are accepted, and the canonical URL to fetch.
-// Pure, no I/O. Only hosts of the platform are accepted, so `/facebook/read?url=` never fetches an arbitrary URL.
+// Links to one Facebook post: which hosts and paths are accepted, and the canonical URL to fetch.
+// Pure, no I/O. Only hosts of the platform are accepted, so `/facebook/post/:id` never fetches an arbitrary URL.
 import { badRequest } from '../errors';
 
 const facebookHosts = new Set(['facebook.com', 'www.facebook.com', 'web.facebook.com', 'm.facebook.com', 'mobile.facebook.com', 'mbasic.facebook.com', 'touch.facebook.com', 'fb.com', 'www.fb.com', 'fb.watch', 'www.fb.watch']);
-const instagramHosts = new Set(['instagram.com', 'www.instagram.com', 'm.instagram.com']);
 
 /** Hosts a Facebook post fetch (or one of its redirects) may reach. */
 export const isFacebookHost = (host: string) => facebookHosts.has(host.toLowerCase());
@@ -13,10 +12,10 @@ const parse = (raw: string, platform: string): URL => {
     try {
         url = new URL(raw.trim());
     } catch {
-        throw badRequest(`"url" must be the link of a ${platform} post.`);
+        throw badRequest(`The link must be the link of a ${platform} post.`);
     }
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || url.port) {
-        throw badRequest(`"url" must be an http(s) link of a ${platform} post, without credentials or port.`);
+        throw badRequest(`The link must be an http(s) link of a ${platform} post, without credentials or port.`);
     }
     return url;
 };
@@ -33,7 +32,7 @@ export const facebookPostUrl = (raw: string): string => {
     const url = parse(raw, 'Facebook');
     const host = url.hostname.toLowerCase();
     if (!isFacebookHost(host)) {
-        throw badRequest(`"url" must be a facebook.com or fb.watch link, not ${host}.`);
+        throw badRequest(`The link must be a facebook.com or fb.watch link, not ${host}.`);
     }
     const parts = url.pathname.split('/').filter(Boolean);
     const q = url.searchParams;
@@ -45,7 +44,7 @@ export const facebookPostUrl = (raw: string): string => {
         if (parts.length === 1 && /^[\w-]{4,40}$/.test(parts[0])) {
             return `https://fb.watch/${parts[0]}/`;
         }
-        throw badRequest('"url" is not a fb.watch video link.');
+        throw badRequest('The link is not a fb.watch video link.');
     }
     const [first, second, third, fourth] = parts;
     const lower = first?.toLowerCase();
@@ -89,45 +88,5 @@ export const facebookPostUrl = (raw: string): string => {
             return www(`/${first}/${second}/${third}/${fourth}/`);
         }
     }
-    throw badRequest('"url" is not a link to a single Facebook post (posts, permalink.php, story.php, watch, reel, videos, photos, groups, share, fb.watch).');
-};
-
-/** The shortcode of an Instagram post or reel link (`/p/<code>`, `/reel/<code>`, `/reels/<code>`, `/tv/<code>`, also after a `/<user>/`). */
-export const instagramShortcode = (raw: string): string => {
-    const url = parse(raw, 'Instagram');
-    const host = url.hostname.toLowerCase();
-    if (!instagramHosts.has(host)) {
-        throw badRequest(`"url" must be an instagram.com link, not ${host}.`);
-    }
-    const parts = url.pathname.split('/').filter(Boolean);
-    const at = parts.length === 3 ? 1 : 0;
-    if ((parts.length === 2 || parts.length === 3) && ['p', 'reel', 'reels', 'tv'].includes(parts[at]) && isShortcode(parts[at + 1])) {
-        return parts[at + 1];
-    }
-    throw badRequest('"url" is not a link to a single Instagram post (/p/<code>, /reel/<code>).');
-};
-
-export const isShortcode = (code: string | undefined): code is string => /^[\w-]{5,64}$/.test(code ?? '');
-
-const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-const decodeEntities = (text: string) =>
-    text.replaceAll(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
-        if (code[0] === '#') {
-            const point = code[1] === 'x' || code[1] === 'X' ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
-            return Number.isFinite(point) && point <= 0x10ffff ? String.fromCodePoint(point) : whole;
-        }
-        return entities[code.toLowerCase()] ?? whole;
-    });
-
-/** `og:*` meta tags of a page (decoded), the fallback when a page carries no embedded post data. */
-export const openGraph = (html: string): Record<string, string> => {
-    const out: Record<string, string> = {};
-    for (const [tag] of html.matchAll(/<meta\b[^>]*>/gi)) {
-        const name = /\bproperty="og:([\w:]+)"/i.exec(tag)?.[1];
-        const content = /\bcontent="([^"]*)"/i.exec(tag)?.[1];
-        if (name && content !== undefined && out[name] === undefined) {
-            out[name] = decodeEntities(content);
-        }
-    }
-    return out;
+    throw badRequest('The link is not a link to a single Facebook post (posts, permalink.php, story.php, watch, reel, videos, photos, groups, share, fb.watch).');
 };
