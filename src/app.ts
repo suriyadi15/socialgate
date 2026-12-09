@@ -16,6 +16,7 @@ import { threads } from './routes/threads';
 import { tiktok } from './routes/tiktok';
 import { twitter } from './routes/twitter';
 import type { Routes } from './routes/types';
+import { telegram } from './routes/telegram';
 import { youtube } from './routes/youtube';
 
 const feedTtl = Number(process.env.CACHE_TTL ?? 300);
@@ -95,7 +96,7 @@ export const createApp = (accessKey: string) => {
         }
     }
 
-    const groups: Record<string, Routes> = { twitter, instagram, threads, facebook, tiktok, youtube };
+    const groups: Record<string, Routes> = { twitter, instagram, threads, facebook, tiktok, youtube, telegram };
     for (const [namespace, routes] of Object.entries(groups)) {
         for (const [path, handler] of Object.entries(routes)) {
             app.get(`/${namespace}${path}`, async (c) => {

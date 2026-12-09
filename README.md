@@ -50,7 +50,7 @@ Feed items may carry a `_socialgate` object (every platform except the community
 
 Single posts by id: see [Post details](#post-details).
 
-Platforms: [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
+Platforms: [Telegram](#telegram) · [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
 
 ### X / Twitter
 
@@ -134,6 +134,16 @@ No credential.
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localhost:3000/tiktok/live/@tiktok'
 ```
+
+### Telegram
+
+Public channels only, read from the web preview (`t.me/s/<channel>`): no account, no key. Not for groups, private channels, or channels with the preview off (`404`).
+
+| Route                                  | Needs | Returns                                                                                           |
+| -------------------------------------- | ----- | ------------------------------------------------------------------------------------------------- |
+| `/telegram/channel/:name`              | none  | Latest messages of a channel, newest first. `?before=<message number>` pages back (about 20 each) |
+
+Views and subscriber counts are rounded by Telegram above a thousand (`1.45M`), so they are approximate. Replies and forwards from a public channel are `reply` and `repost` items with `refs`.
 
 ### YouTube
 
