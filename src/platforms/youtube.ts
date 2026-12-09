@@ -10,6 +10,7 @@ import { escapeHtml, img, textToHtml } from '../html';
 import { getEnv } from '../context';
 import { getText, proxiedFetch, request } from '../http';
 import type { PostDetail } from '../post';
+import { apiKey, enrichItems, getVideoDetailApi } from './youtube-api';
 import { parseDate, parseRelativeDate } from '../time';
 
 let innertubePromise: Promise<Innertube> | undefined;
@@ -104,7 +105,7 @@ export const getChannelFeed = (channelId: string, shorts = false): Promise<Feed>
             url: `https://www.youtube.com/channel/${channelId}`,
             description: channel.metadata.description,
             icon: channel.metadata.avatar?.[0]?.url,
-            items: videos.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video, channelId)),
+            items: await enrichItems(videos.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video, channelId))),
         };
     });
 };
@@ -118,7 +119,7 @@ export const getPlaylistFeed = (playlistId: string): Promise<Feed> =>
             url: `https://www.youtube.com/playlist?list=${playlistId}`,
             description: playlist.info.description || undefined,
             icon: playlist.info.thumbnails?.[0]?.url,
-            items: playlist.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video)),
+            items: await enrichItems(playlist.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video))),
         };
     });
 
@@ -460,6 +461,9 @@ export const youtubeVideoIdOf = (value: string): string => {
 /** Details of one video: title, description, channel, views, likes, duration and thumbnails. */
 export const getVideoDetail = (rawId: string): Promise<PostDetail> => {
     const id = youtubeVideoIdOf(rawId);
+    if (apiKey()) {
+        return getVideoDetailApi(id);
+    }
     return guard('video', async () => {
         const info: any = await (await getInnertube()).getBasicInfo(id);
         const basic = info.basic_info;

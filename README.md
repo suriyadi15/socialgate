@@ -149,6 +149,8 @@ Only subscriptions needs credentials. `:username` is a handle (`@NASA`) or a cha
 | `/youtube/live/:username`                  | none                                                                    | Live, upcoming and past streams; the state is the item `tags`  |
 | `/youtube/shows/:username`                 | none                                                                    | Shows of a channel                                             |
 | `/youtube/charts/:category?/:country?`     | none                                                                    | YouTube Music charts. `category`: `TopVideos` (default), `TopSongs`, `TopArtists`, `TrendingVideos`; `country` a code such as `us`, default global. `?country=` also works for the default category |
+| `/youtube/search/:keyword`                 | `YOUTUBE_API_KEY`                                                       | Newest videos for a keyword (Data API, 100 quota units a call). `?limit=`, `?lang=`, `?region=`, `?after=` |
+| `/youtube/comments/:id`                    | `YOUTUBE_API_KEY`                                                       | Newest top-level comments of a video id, as replies (1 quota unit) |
 | `/youtube/subscriptions`                   | `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET` + `YOUTUBE_REFRESH_TOKEN` | Latest uploads of the channels an account subscribes to        |
 
 `/youtube/charts` depends on a web key of the charts site that RSSHub ships and Google may revoke; it answers 502 while that is the case.
@@ -194,7 +196,7 @@ curl -H 'Authorization: Bearer change-me' 'http://localhost:3000/youtube/video/h
 - Verified against the live platforms: X (tweets with text, photo, video, quote and retweet), Threads, Instagram (public), TikTok, YouTube, Facebook (text posts, reels and videos of a page, with a cookie, no proxy). Not tried yet: Facebook photo posts and groups, Instagram with a cookie, private posts.
 - Facebook has no stable post page for a bare id, so the page is read like a browser. Counts in the page are rounded and localized (`8,8 rb`), so `likes` of a popular post is approximate. When no post data is found, only the Open Graph tags are returned.
 - A retweet answers with its own id, account and time, and the retweeted post in `quoted` (the top-level `text`, `media` and `metrics` are empty).
-- YouTube: no like count or publish date (the player data does not carry them), `createdAt` is only set for streams.
+- YouTube: without `YOUTUBE_API_KEY` there is no like count or publish date (the player data does not carry them) and `createdAt` is only set for streams; with a key they come from the Data API.
 
 ## Write API
 
@@ -387,6 +389,7 @@ CONTENT_TTL=3600     # seconds details (user ids, tokens, ...) are cached
 | `TIKTOK_COOKIE`      | `sessionid=abcdef0123456789` (session check only)                                                   |
 | `FACEBOOK_COOKIE`    | `c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1; datr=AbCdEfGhIjKl`               |
 | `TWITTER_CONSUMER_KEY` / `TWITTER_CONSUMER_SECRET` | API key and secret of a developer app (`/twitter/trends` only)                                      |
+| `YOUTUBE_API_KEY` | A YouTube Data API v3 key. With it, `/youtube/search`, `/youtube/comments` work and the channel, playlist and video routes get the exact publish time, likes and comment count (header `X-Gate-Config` only; quota is the key's own: 10,000 units a day by default) |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | OAuth client of a Google Cloud project with the YouTube Data API enabled, and a refresh token of the account for the scope `https://www.googleapis.com/auth/youtube.readonly` (`/youtube/subscriptions` only) |
 | `TWITTER_USER_AGENT` | `Mozilla/5.0 (Macintosh; ...) Chrome/142.0.0.0 Safari/537.36` (the user agent of the browser the cookies came from; `sec-ch-ua*` headers are derived from it, Firefox/Safari send none) |
 | `TWITTER_USERNAME` / `TWITTER_PASSWORD` / `TWITTER_EMAIL` | Login credentials of the X account (`POST /twitter/login` only): the password plus the username or the email as the identifier |

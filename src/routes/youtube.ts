@@ -1,4 +1,5 @@
 import { getChannelFeed, getChannelIdByCustomUrl, getChannelIdByHandle, getChartsFeed, getCommunityFeed, getLiveFeed, getPlaylistFeed, getShowsFeed, getSubscriptionsFeed } from '../platforms/youtube';
+import { getCommentsFeed, getSearchFeed } from '../platforms/youtube-api';
 import type { Routes } from './types';
 
 const isChannelId = (value: string) => /^UC[\w-]{22}$/.test(value);
@@ -15,5 +16,7 @@ export const youtube: Routes = {
     '/charts': (_, query) => getChartsFeed(undefined, query.country),
     '/charts/:category': ({ category }, query) => getChartsFeed(category, query.country),
     '/charts/:category/:country': ({ category, country }) => getChartsFeed(category, country),
+    '/search/:keyword': ({ keyword }, query) => getSearchFeed(keyword, query),
+    '/comments/:id': ({ id }, query) => getCommentsFeed(id, query),
     '/subscriptions': () => getSubscriptionsFeed(),
 };
