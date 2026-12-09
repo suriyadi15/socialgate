@@ -50,7 +50,7 @@ Feed items may carry a `_socialgate` object (every platform except the community
 
 Single posts by id: see [Post details](#post-details).
 
-Platforms: [Telegram](#telegram) · [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
+Platforms: [Mastodon](#mastodon) · [Telegram](#telegram) · [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
 
 ### X / Twitter
 
@@ -134,6 +134,17 @@ No credential.
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localhost:3000/tiktok/live/@tiktok'
 ```
+
+### Mastodon
+
+The public API of one instance, no account and no key. The instance is part of the target: `tag@instance` or `account@instance`. It must be a public hostname resolving to public addresses; redirects are not followed.
+
+| Route                         | Needs | Returns                                                      |
+| ----------------------------- | ----- | ------------------------------------------------------------ |
+| `/mastodon/tag/:target`       | none  | Latest public statuses with a hashtag, e.g. `banjir@mastodon.social` |
+| `/mastodon/user/:target`      | none  | Latest statuses of an account, e.g. `Gargron@mastodon.social` |
+
+Counts are exact (the server gives them). Boosts are `repost` items that point to the original with its time; replies are `reply` items.
 
 ### Telegram
 
