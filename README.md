@@ -151,6 +151,7 @@ Only subscriptions needs credentials. `:username` is a handle (`@NASA`) or a cha
 | `/youtube/charts/:category?/:country?`     | none                                                                    | YouTube Music charts. `category`: `TopVideos` (default), `TopSongs`, `TopArtists`, `TrendingVideos`; `country` a code such as `us`, default global. `?country=` also works for the default category |
 | `/youtube/search/:keyword`                 | `YOUTUBE_API_KEY`                                                       | Newest videos for a keyword (Data API, 100 quota units a call). `?limit=`, `?lang=`, `?region=`, `?after=` |
 | `/youtube/comments/:id`                    | `YOUTUBE_API_KEY`                                                       | Newest top-level comments of a video id, as replies (1 quota unit) |
+| `/youtube/profile/:handle`                 | `YOUTUBE_API_KEY`                                                       | JSON, not a feed: public channel facts (`followers` = subscribers, rounded by the API for big channels). Handle or channel id |
 | `/youtube/subscriptions`                   | `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET` + `YOUTUBE_REFRESH_TOKEN` | Latest uploads of the channels an account subscribes to        |
 
 `/youtube/charts` depends on a web key of the charts site that RSSHub ships and Google may revoke; it answers 502 while that is the case.

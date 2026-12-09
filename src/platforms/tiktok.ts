@@ -11,6 +11,7 @@ import { escapeHtml } from '../html';
 import { getJson, getText, request } from '../http';
 import type { PostDetail } from '../post';
 import { toNumber } from '../post';
+import { compactProfile, followersOf, type Profile } from '../profile';
 
 const baseUrl = 'https://www.tiktok.com';
 
@@ -50,7 +51,20 @@ export const videoToItem = (video: any, userInfo: any): Item => ({
             },
 });
 
-export const getUserFeed = async (user: string): Promise<Feed> => {
+export const profileOf = (userInfo: any): Profile =>
+    compactProfile({
+        platform: 'tiktok',
+        id: userInfo?.id === undefined ? undefined : String(userInfo.id),
+        handle: userInfo?.uniqueId,
+        name: userInfo?.nickname,
+        followers: followersOf(userInfo?.followerCount),
+        verified: typeof userInfo?.verified === 'boolean' ? userInfo.verified : undefined,
+    });
+
+/** Public profile of a user (from the embed page, the same one the feed reads; cached with it). */
+export const getProfile = async (user: string): Promise<Profile> => profileOf((await loadEmbed(user)).profile.userInfo);
+
+const loadEmbed = async (user: string) => {
     const handle = user.startsWith('@') ? user : `@${user}`;
     if (!/^@[\w.]{1,64}$/.test(handle)) {
         throw badRequest('Invalid TikTok user, expected something like @linustech.');
@@ -80,7 +94,13 @@ export const getUserFeed = async (user: string): Promise<Feed> => {
         300
     );
 
-    const { userInfo, videoList } = profile;
+    return { handle, profile };
+};
+
+export const getUserFeed = async (user: string): Promise<Feed> => {
+    const {
+        profile: { userInfo, videoList },
+    } = await loadEmbed(user);
     return {
         title: `${userInfo.nickname} (@${userInfo.uniqueId}) | TikTok`,
         url: `${baseUrl}/@${userInfo.uniqueId}`,

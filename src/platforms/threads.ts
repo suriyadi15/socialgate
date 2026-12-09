@@ -7,6 +7,7 @@ import { type Feed, type Item, numberOf, type SocialMeta } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { getText, request } from '../http';
 import type { PostDetail, PostMedia } from '../post';
+import { compactProfile, followersOf, type Profile } from '../profile';
 import { parseDate } from '../time';
 import { idToShortcode } from './shortcode';
 import { threadsTargetId } from './threads-post';
@@ -142,6 +143,34 @@ export const getUserFeed = async (rawUser: string, options: { replies?: boolean 
         icon: profile?.profile_pic_url ?? threads[0]?.post?.user?.profile_pic_url,
         items: threads.filter((item) => item.post?.user?.username === user).map((item) => toItem(item.post)),
     };
+};
+
+/** Public profile of a user: the follower count is in the same payload that has the biography. */
+export const profileOf = (profile: Post | undefined, user: string): Profile =>
+    compactProfile({
+        platform: 'threads',
+        id: profile?.pk === undefined && profile?.id === undefined ? undefined : String(profile?.pk ?? profile?.id),
+        handle: profile?.username ?? user,
+        name: profile?.full_name,
+        followers: followersOf(profile?.follower_count),
+        verified: typeof profile?.is_verified === 'boolean' ? profile.is_verified : undefined,
+    });
+
+export const getProfile = async (rawUser: string): Promise<Profile> => {
+    const user = rawUser.startsWith('@') ? rawUser.slice(1) : rawUser;
+    if (!/^[\w.]{1,30}$/.test(user)) {
+        throw badRequest('Invalid Threads user.');
+    }
+    const $ = load(await getText(profileUrl(user)));
+    let profile: Post | undefined;
+    $('script[data-sjs]:contains("biography")').each((_, script) => {
+        profile = findProfile(JSON.parse($(script).text()));
+        return !profile;
+    });
+    if (!profile) {
+        throw notFound(`Threads user ${user} not found.`);
+    }
+    return profileOf(profile, user);
 };
 
 /** serpType: tags (default), default or recent */

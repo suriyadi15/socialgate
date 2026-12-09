@@ -6,6 +6,7 @@ import { img, textToHtml } from '../html';
 import { getEnv } from '../context';
 import { proxiedFetch } from '../http';
 import type { PostDetail } from '../post';
+import { compactProfile, followersOf, type Profile } from '../profile';
 
 const base = 'https://www.googleapis.com/youtube/v3';
 
@@ -243,3 +244,30 @@ export const getVideoDetailApi = async (id: string): Promise<PostDetail> => {
     };
 };
 
+
+type ApiChannel = { id?: string; snippet?: { title?: string; customUrl?: string }; statistics?: { subscriberCount?: string; hiddenSubscriberCount?: boolean } };
+
+/** Subscribers are rounded by the API above three digits ("1.23M" becomes 1230000), so the count is approximate for big channels; a hidden count is left out. */
+export const channelProfile = (channel: ApiChannel): Profile =>
+    compactProfile({
+        platform: 'youtube',
+        id: channel.id,
+        handle: channel.snippet?.customUrl?.replace(/^@/, '').toLowerCase(),
+        name: channel.snippet?.title,
+        followers: channel.statistics?.hiddenSubscriberCount ? undefined : followersOf(count(channel.statistics?.subscriberCount)),
+    });
+
+/** Channel of a handle (`@name`) or channel id (1 quota unit). */
+export const getChannelProfile = async (handleOrId: string): Promise<Profile> => {
+    const isId = /^UC[\w-]{22}$/.test(handleOrId);
+    const handle = handleOrId.replace(/^@/, '');
+    if (!isId && !/^[\w.-]{3,30}$/.test(handle)) {
+        throw new HttpError(400, 'Invalid YouTube handle or channel id.');
+    }
+    const body = await call<{ items?: ApiChannel[] }>('channels', { part: 'snippet,statistics', ...(isId ? { id: handleOrId } : { forHandle: `@${handle}` }) });
+    const channel = body.items?.[0];
+    if (!channel) {
+        throw notFound(`YouTube channel ${handleOrId} not found.`);
+    }
+    return channelProfile(channel);
+};

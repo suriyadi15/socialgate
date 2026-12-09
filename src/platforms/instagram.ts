@@ -35,6 +35,8 @@ type User = {
     hd_profile_pic_url_info?: { url: string };
 };
 
+import { compactProfile, followersOf, type Profile } from '../profile';
+
 const csrfOf = async (jar: CookieJar) => (await jar.getCookieString(baseUrl)).match(/csrftoken=([^;]+)/)?.[1];
 
 const apiHeaders = async (jar: CookieJar) => {
@@ -112,6 +114,20 @@ const findKey = (value: any, key: string): any => {
 
 const guestUser = (html: string): User | undefined =>
     [...html.matchAll(/data-sjs>([^<]*"xig_user_by_username":[^<]*)<\/script>/g)].map((m) => findKey(JSON.parse(m[1]), 'xig_user_by_username')).find((user) => user?.full_name !== undefined);
+
+/** Follower count of the public profile page: the guest user object or the older `edge_followed_by`. */
+export const profileOf = (html: string, username: string): Profile => {
+    const guest: any = guestUser(html);
+    const edge = html.match(/"edge_followed_by":\{"count":(\d+)\}/)?.[1];
+    return compactProfile({
+        platform: 'instagram',
+        id: guest?.id === undefined ? html.match(/"profile_id":"(\d+)"/)?.[1] : String(guest.id),
+        handle: guest?.username ?? username,
+        name: guest?.full_name,
+        followers: followersOf(guest?.follower_count ?? (edge === undefined ? undefined : Number(edge))),
+        verified: typeof guest?.is_verified === 'boolean' ? guest.is_verified : undefined,
+    });
+};
 
 const mapLimit = async <T, R>(list: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> => {
     const out: R[] = Array.from({ length: list.length });
@@ -242,6 +258,16 @@ const profileQuery = (session: Awaited<ReturnType<typeof openProfile>>) =>
         session.tokens,
         session.jar
     );
+
+/** Public profile (the cookie is optional). */
+export const getProfile = async (username: string): Promise<Profile> => {
+    const name = username.startsWith('@') ? username.slice(1) : username;
+    if (!/^[\w.]{1,30}$/.test(name)) {
+        throw badRequest('Invalid Instagram user.');
+    }
+    const session = await openProfile(name, getEnv('INSTAGRAM_COOKIE'));
+    return profileOf(session.html, name);
+};
 
 /** The profile of a user the cookie may look at, for stories and highlights. */
 const visibleUser = async (username: string) => {
