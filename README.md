@@ -46,6 +46,8 @@ curl -H 'Authorization: Bearer change-me' \
 
 Every route answers JSON Feed 1.1. `limit`, `Cache-Control: no-cache` and the credentials work the same on all of them. The query options of a route are listed in its table, for the rest of RSSHub's `:routeParams` (display tweaks such as `showAuthorInTitle`) there is no equivalent.
 
+Feed items may carry a `_socialgate` object (X for now) with the structured facts of the post: `platform`, `post_id`, `type` (`post`/`reply`/`quote`/`repost`), `created_at`, `author` (`handle`, `name`, `followers`, `verified`, ...), `metrics` (`likes`, `replies`, `reposts`, `quotes`, `views`), `refs` (`reply_to`, `quoted`, `reposted`), `hashtags`, `mentions`. Missing facts are omitted. A repost is its own item (own id, time and author) that points to the original; it carries no numbers of its own.
+
 Single posts by id: see [Post details](#post-details).
 
 Platforms: [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
