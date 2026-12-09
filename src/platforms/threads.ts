@@ -3,7 +3,7 @@ import { type CheerioAPI, load } from 'cheerio';
 
 import { getEnv } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, type Item, numberOf, type SocialMeta } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { getText, request } from '../http';
 import type { PostDetail, PostMedia } from '../post';
@@ -51,7 +51,41 @@ const mediaHtml = (media: Post) => {
 const hasMedia = (post: Post) => post.image_versions2 || post.carousel_media || post.video_versions;
 const postMedia = (post: Post) => (post.carousel_media ?? [post]).map((media: Post) => mediaHtml(media)).join('');
 
-const toItem = (post: Post): Item => {
+const handlesIn = (text: string) => [...text.matchAll(/@([\w.]+)/g)].map((m) => m[1].replace(/\.+$/, '')).filter(Boolean);
+
+/**
+ * Structured facts of a Threads post. A repost has its own id, time and author and only references the original (its text and numbers
+ * belong to the original post, so they are not repeated). Follower counts are not in a feed item, so they are left out.
+ */
+const socialOf = (post: Post): SocialMeta => {
+    const info = post.text_post_app_info ?? {};
+    const text: string = post.caption?.text ?? '';
+    const user = post.user ?? {};
+    const reposted = info.share_info?.reposted_post;
+    const quoted = info.share_info?.quoted_post;
+    const base = {
+        platform: 'threads',
+        postId: post.pk === undefined && post.id === undefined ? undefined : String(post.pk ?? post.id),
+        createdAt: parseDate(post.taken_at)?.toISOString(),
+        author: { id: user.pk === undefined ? user.id : String(user.pk), handle: user.username, name: user.full_name, verified: typeof user.is_verified === 'boolean' ? user.is_verified : undefined },
+    };
+    if (reposted) {
+        return { ...base, type: 'repost', refs: { reposted: { id: reposted.pk === undefined ? undefined : String(reposted.pk), handle: reposted.user?.username } } };
+    }
+    return {
+        ...base,
+        type: info.reply_to_author || info.is_reply ? 'reply' : quoted ? 'quote' : 'post',
+        metrics: { likes: numberOf(post.like_count), replies: numberOf(info.direct_reply_count), reposts: numberOf(info.repost_count), quotes: numberOf(info.quote_count) },
+        refs: {
+            replyTo: info.reply_to_post_id || info.reply_to_author ? { id: info.reply_to_post_id === undefined ? undefined : String(info.reply_to_post_id), handle: info.reply_to_author?.username } : undefined,
+            quoted: quoted ? { id: quoted.pk === undefined ? undefined : String(quoted.pk), handle: quoted.user?.username } : undefined,
+        },
+        hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
+        mentions: handlesIn(text),
+    };
+};
+
+export const toItem = (post: Post): Item => {
     const embedded = post.text_post_app_info?.share_info?.quoted_post ?? post.text_post_app_info?.share_info?.reposted_post;
     const isReply = post.text_post_app_info?.reply_to_author;
     const username = post.user?.username ?? '';
@@ -71,7 +105,7 @@ const toItem = (post: Post): Item => {
         }
         html += `— @${escapeHtml(embedded.user?.username ?? '')} — <a href="${threadUrl(embedded.code)}">${threadUrl(embedded.code)}</a></blockquote>`;
     }
-    return { url: threadUrl(post.code), title, contentHtml: html, author: username, published: parseDate(post.taken_at) };
+    return { url: threadUrl(post.code), title, contentHtml: html, author: username, published: parseDate(post.taken_at), social: socialOf(post) };
 };
 
 const extractThreadItems = ($: CheerioAPI): any[] => {

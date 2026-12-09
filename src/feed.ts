@@ -1,3 +1,6 @@
+/** A counter from a platform payload: only a real, finite number counts (a string or NaN is "not given", never 0). */
+export const numberOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
 /** Reference to another post (the one replied to, quoted or reposted). */
 export type SocialRef = { id?: string; handle?: string };
 

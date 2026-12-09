@@ -5,7 +5,7 @@ import { ClientTransaction, fetchXDocument } from 'x-client-transaction-id';
 import { putCache, tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item, SocialMeta } from '../feed';
+import { type Feed, type Item, numberOf, type SocialMeta } from '../feed';
 import { request } from '../http';
 import type { PostDetail, PostMedia } from '../post';
 
@@ -602,8 +602,6 @@ export const toItem = (original: any): Item => {
         social: socialOf(original, retweet, quote),
     };
 };
-
-const numberOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
 /**
  * Structured facts of a timeline tweet. For a repost the author, id and time are the reposter's own and the original is only referenced:

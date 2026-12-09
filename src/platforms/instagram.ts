@@ -4,7 +4,7 @@ import { CookieJar } from 'tough-cookie';
 import { tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, type Item, numberOf } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { request, requestWithin } from '../http';
 import type { PostDetail, PostMedia } from '../post';
@@ -136,7 +136,7 @@ const renderMedia = (media: any, summary: string, alt?: string) => {
     return media.media_type === 2 || media.video_versions?.length ? `${text}${video(media.video_versions[0].url, image.url)}` : `${text}${img(image.url, alt)}`;
 };
 
-const renderItem = (node: any): Item => {
+export const renderItem = (node: any): Item => {
     const summary: string = node.caption?.text ?? '';
     let html: string;
     switch (node.product_type) {
@@ -169,6 +169,16 @@ const renderItem = (node: any): Item => {
         contentHtml: html,
         author: node.user?.username,
         published: timestamp ? parseDate(timestamp) : undefined,
+        social: {
+            platform: 'instagram',
+            postId: String(node.pk),
+            type: 'post',
+            createdAt: timestamp ? parseDate(timestamp)?.toISOString() : undefined,
+            author: { id: node.user?.pk === undefined ? undefined : String(node.user.pk), handle: node.user?.username, name: node.user?.full_name, verified: typeof node.user?.is_verified === 'boolean' ? node.user.is_verified : undefined },
+            metrics: { likes: numberOf(node.like_count), replies: numberOf(node.comment_count), views: numberOf(node.play_count ?? node.view_count ?? node.ig_play_count) },
+            hashtags: [...summary.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
+            mentions: [...summary.matchAll(/@([\w.]+)/g)].map((m) => m[1].replace(/\.+$/, '')).filter(Boolean),
+        },
     };
 };
 
