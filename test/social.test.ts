@@ -50,7 +50,7 @@ describe('_socialgate extension (X)', () => {
     test('a quote points to the quoted post', () => {
         const out = social(tweet({ is_quote_status: true, quoted_status: tweet({ id_str: '50', user: user('dedi') }) }));
         expect(out.type).toBe('quote');
-        expect(out.refs).toEqual({ quoted: { id: '50', handle: 'dedi' } });
+        expect(out.refs).toEqual({ quoted: { id: '50', handle: 'dedi', created_at: '2026-11-04T10:00:00.000Z' } });
     });
 
     test('a repost has its own id and time, references the original, repeats no numbers', () => {
@@ -60,7 +60,7 @@ describe('_socialgate extension (X)', () => {
         expect(out.post_id).toBe('200');
         expect(out.created_at).toBe('2026-11-04T12:00:00.000Z');
         expect(out.author.handle).toBe('ani');
-        expect(out.refs).toEqual({ reposted: { id: '50', handle: 'dedi' } });
+        expect(out.refs).toEqual({ reposted: { id: '50', handle: 'dedi', created_at: '2026-11-01T08:00:00.000Z' } });
         expect(out.metrics).toBeUndefined();
         expect(out.hashtags).toBeUndefined();
     });
@@ -107,9 +107,9 @@ describe('_socialgate extension (Threads)', () => {
     });
 
     test('a repost references the original and repeats no numbers', () => {
-        const s = out(post({ text_post_app_info: { share_info: { reposted_post: { pk: '50', code: 'X', user: { username: 'dedi' }, caption: { text: 'asli' } } } } }));
+        const s = out(post({ text_post_app_info: { share_info: { reposted_post: { pk: '50', code: 'X', taken_at: 1761984000, user: { username: 'dedi' }, caption: { text: 'asli' } } } } }));
         expect(s.type).toBe('repost');
-        expect(s.refs).toEqual({ reposted: { id: '50', handle: 'dedi' } });
+        expect(s.refs).toEqual({ reposted: { id: '50', handle: 'dedi', created_at: '2025-11-01T08:00:00.000Z' } });
         expect(s.metrics).toBeUndefined();
     });
 });

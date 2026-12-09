@@ -612,7 +612,7 @@ const socialOf = (original: any, retweet: any, quote: any): SocialMeta => {
     const author = { id: original.user_id_str ?? user.id_str, handle: user.screen_name, name: user.name, followers: numberOf(user.followers_count), verified: typeof user.verified === 'boolean' ? user.verified : undefined, createdAt: parseTwitterDate(user.created_at)?.toISOString() };
     const base = { platform: 'x', postId: original.id_str, createdAt: parseTwitterDate(original.created_at)?.toISOString(), author };
     if (retweet) {
-        return { ...base, type: 'repost', refs: { reposted: { id: retweet.id_str, handle: retweet.user?.screen_name } } };
+        return { ...base, type: 'repost', refs: { reposted: { id: retweet.id_str, handle: retweet.user?.screen_name, createdAt: parseTwitterDate(retweet.created_at)?.toISOString() } } };
     }
     return {
         ...base,
@@ -620,7 +620,7 @@ const socialOf = (original: any, retweet: any, quote: any): SocialMeta => {
         metrics: { likes: numberOf(original.favorite_count), replies: numberOf(original.reply_count), reposts: numberOf(original.retweet_count), quotes: numberOf(original.quote_count), views: numberOf(original.views_count) },
         refs: {
             replyTo: original.in_reply_to_status_id_str ? { id: original.in_reply_to_status_id_str, handle: original.in_reply_to_screen_name } : undefined,
-            quoted: quote ? { id: quote.id_str, handle: quote.user?.screen_name } : undefined,
+            quoted: quote ? { id: quote.id_str, handle: quote.user?.screen_name, createdAt: parseTwitterDate(quote.created_at)?.toISOString() } : undefined,
         },
         hashtags: (original.entities?.hashtags ?? []).map((h: any) => h.text),
         mentions: (original.entities?.user_mentions ?? []).map((m: any) => m.screen_name),

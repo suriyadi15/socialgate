@@ -21,7 +21,7 @@ const uniqueOf = (text: string | undefined, pattern: RegExp): string[] => {
 };
 
 /** Reference to another post (the one replied to, quoted or reposted). */
-export type SocialRef = { id?: string; handle?: string };
+export type SocialRef = { id?: string; handle?: string; /** When the referenced post was made (ISO), only when the payload carries it: the original's time for a repost or quote. */ createdAt?: string };
 
 /**
  * Structured facts about a social post, emitted as the `_socialgate` JSON Feed extension so consumers do not have to scrape them from the HTML.
@@ -81,6 +81,8 @@ const deepCompact = (value: unknown): unknown => {
     return value === null ? undefined : value;
 };
 
+const refOf = (ref: SocialRef | undefined) => ref && { id: ref.id, handle: ref.handle, created_at: ref.createdAt };
+
 /** `_socialgate` extension, snake_case like the rest of JSON Feed. */
 const socialOf = (m: SocialMeta) =>
     deepCompact({
@@ -90,7 +92,7 @@ const socialOf = (m: SocialMeta) =>
         created_at: m.createdAt,
         author: m.author && { id: m.author.id, handle: m.author.handle, name: m.author.name, followers: m.author.followers, verified: m.author.verified, created_at: m.author.createdAt },
         metrics: m.metrics,
-        refs: m.refs && { reply_to: m.refs.replyTo, quoted: m.refs.quoted, reposted: m.refs.reposted },
+        refs: m.refs && { reply_to: refOf(m.refs.replyTo), quoted: refOf(m.refs.quoted), reposted: refOf(m.refs.reposted) },
         hashtags: m.hashtags,
         mentions: m.mentions,
     });

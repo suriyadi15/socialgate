@@ -71,7 +71,7 @@ const socialOf = (post: Post): SocialMeta => {
         author: { id: user.pk === undefined ? user.id : String(user.pk), handle: user.username, name: user.full_name, verified: typeof user.is_verified === 'boolean' ? user.is_verified : undefined },
     };
     if (reposted) {
-        return { ...base, type: 'repost', refs: { reposted: { id: reposted.pk === undefined ? undefined : String(reposted.pk), handle: reposted.user?.username } } };
+        return { ...base, type: 'repost', refs: { reposted: { id: reposted.pk === undefined ? undefined : String(reposted.pk), handle: reposted.user?.username, createdAt: parseDate(reposted.taken_at)?.toISOString() } } };
     }
     return {
         ...base,
@@ -79,7 +79,7 @@ const socialOf = (post: Post): SocialMeta => {
         metrics: { likes: numberOf(post.like_count), replies: numberOf(info.direct_reply_count), reposts: numberOf(info.repost_count), quotes: numberOf(info.quote_count) },
         refs: {
             replyTo: info.reply_to_post_id || info.reply_to_author ? { id: info.reply_to_post_id === undefined ? undefined : String(info.reply_to_post_id), handle: info.reply_to_author?.username } : undefined,
-            quoted: quoted ? { id: quoted.pk === undefined ? undefined : String(quoted.pk), handle: quoted.user?.username } : undefined,
+            quoted: quoted ? { id: quoted.pk === undefined ? undefined : String(quoted.pk), handle: quoted.user?.username, createdAt: parseDate(quoted.taken_at)?.toISOString() } : undefined,
         },
         hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
         mentions: handlesIn(text),
