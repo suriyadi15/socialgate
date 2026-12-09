@@ -1,6 +1,25 @@
 /** A counter from a platform payload: only a real, finite number counts (a string or NaN is "not given", never 0). */
 export const numberOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
+/** Hashtags of a text, without the `#`, in order of appearance, once each (case-insensitive). */
+export const hashtagsOf = (text: string | undefined): string[] => uniqueOf(text, /(?<![\p{L}\p{N}_&/])#([\p{L}\p{N}_]+)/gu);
+
+/** `@handle` mentions of a text, without the `@`, once each (case-insensitive). */
+export const mentionsOf = (text: string | undefined): string[] => uniqueOf(text, /(?<![\p{L}\p{N}_.])@([\p{L}\p{N}_][\p{L}\p{N}_.]*[\p{L}\p{N}_]|[\p{L}\p{N}_])/gu);
+
+const uniqueOf = (text: string | undefined, pattern: RegExp): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const match of (text ?? '').matchAll(pattern)) {
+        const key = match[1].toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            out.push(match[1]);
+        }
+    }
+    return out;
+};
+
 /** Reference to another post (the one replied to, quoted or reposted). */
 export type SocialRef = { id?: string; handle?: string };
 

@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import { tryGet } from '../cache';
 import { getEnv } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed } from '../feed';
+import { type Feed, hashtagsOf, type Item, mentionsOf, numberOf } from '../feed';
 import { escapeHtml } from '../html';
 import { getJson, getText, request } from '../http';
 import type { PostDetail } from '../post';
@@ -28,6 +28,27 @@ export const solveWafChallenge = (cs: string) => {
     }
     return Buffer.from(JSON.stringify(challenge)).toString('base64');
 };
+
+export const videoToItem = (video: any, userInfo: any): Item => ({
+            url: `${baseUrl}/@${video.authorUniqueId}/video/${video.id}`,
+            title: video.desc,
+            contentHtml: `<video controls loop preload="metadata" poster="${escapeHtml(video.coverUrl)}"><source src="${escapeHtml(video.playAddr)}"></video>`,
+            author: userInfo.nickname,
+            // A video id carries its creation time in the upper 32 bits
+            published: new Date(Number(BigInt(video.id) >> 32n) * 1000),
+            image: video.coverUrl,
+            // Only what the embed payload gives: no likes, comments or shares there, and `playCount`/`followerCount` only when present
+            social: {
+                platform: 'tiktok',
+                postId: String(video.id),
+                type: 'post',
+                createdAt: new Date(Number(BigInt(video.id) >> 32n) * 1000).toISOString(),
+                author: { id: userInfo.id === undefined ? undefined : String(userInfo.id), handle: video.authorUniqueId ?? userInfo.uniqueId, name: userInfo.nickname, followers: numberOf(userInfo.followerCount), verified: typeof userInfo.verified === 'boolean' ? userInfo.verified : undefined },
+                metrics: { views: numberOf(video.playCount) },
+                hashtags: hashtagsOf(video.desc),
+                mentions: mentionsOf(video.desc),
+            },
+});
 
 export const getUserFeed = async (user: string): Promise<Feed> => {
     const handle = user.startsWith('@') ? user : `@${user}`;
@@ -65,15 +86,7 @@ export const getUserFeed = async (user: string): Promise<Feed> => {
         url: `${baseUrl}/@${userInfo.uniqueId}`,
         description: userInfo.signature,
         icon: userInfo.avatarThumbUrl,
-        items: videoList.map((video) => ({
-            url: `${baseUrl}/@${video.authorUniqueId}/video/${video.id}`,
-            title: video.desc,
-            contentHtml: `<video controls loop preload="metadata" poster="${escapeHtml(video.coverUrl)}"><source src="${escapeHtml(video.playAddr)}"></video>`,
-            author: userInfo.nickname,
-            // A video id carries its creation time in the upper 32 bits
-            published: new Date(Number(BigInt(video.id) >> 32n) * 1000),
-            image: video.coverUrl,
-        })),
+        items: videoList.map((video) => videoToItem(video, userInfo)),
     };
 };
 

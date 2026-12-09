@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import { tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, hashtagsOf, type Item, type SocialMeta } from '../feed';
 import { escapeHtml, img, textToHtml } from '../html';
 import { getText, request, requestWithin } from '../http';
 import type { PostDetail } from '../post';
@@ -235,6 +235,30 @@ const fetchStories = (friendlyName: string, docId: string, variables: Record<str
         }
     );
 
+const usernameOf = (url: unknown) => (typeof url === 'string' ? url.match(/facebook\.com\/(?!profile\.php)([\w.]+)/)?.[1] : undefined);
+
+/**
+ * Facts of a story of a page, group or search feed. The feed payload carries no reaction, comment or share counts and no follower counts,
+ * so `metrics` and `author.followers` stay out; a shared post (`attached_story`) is a quote of the original.
+ */
+export const socialOf = (node: any, ownText: string | undefined): SocialMeta => {
+    const story = node.comet_sections?.content?.story;
+    const actor = node.actors?.[0];
+    const original = story?.attached_story;
+    const originalActor = original?.actors?.[0];
+    const created = parseDate(node.creation_time);
+    return {
+        platform: 'facebook',
+        postId: node.post_id === undefined ? undefined : String(node.post_id),
+        type: original ? 'quote' : 'post',
+        createdAt: created?.toISOString(),
+        author: { id: actor?.id === undefined ? undefined : String(actor.id), handle: usernameOf(actor?.url), name: actor?.name },
+        refs: original ? { quoted: { id: original.post_id === undefined ? undefined : String(original.post_id), handle: usernameOf(originalActor?.url) } } : undefined,
+        // Hashtags of the shared post belong to the original, not to this post
+        hashtags: hashtagsOf(ownText),
+    };
+};
+
 const storiesToItems = (stories: any[]): Item[] =>
     stories.map((node) => {
         const story = node.comet_sections.content.story;
@@ -246,9 +270,9 @@ const storiesToItems = (stories: any[]): Item[] =>
             url: node.permalink_url,
             published: parseDate(node.creation_time),
             author: node.actors[0].name,
+            social: socialOf(node, own.text),
         };
     });
-
 
 export const getPageFeed = async (id: string): Promise<Feed> => {
     if (!/^[\w.-]{1,100}$/.test(id)) {

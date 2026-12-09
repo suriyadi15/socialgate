@@ -3,7 +3,10 @@ import { describe, expect, test } from 'bun:test';
 import { toJsonFeed } from '../src/feed';
 import { renderItem as instagramItem } from '../src/platforms/instagram';
 import { toItem as threadsItem } from '../src/platforms/threads';
+import { socialOf as facebookSocial } from '../src/platforms/facebook';
+import { videoToItem as tiktokItem } from '../src/platforms/tiktok';
 import { toItem } from '../src/platforms/twitter';
+import { exactViewsOf, toItem as youtubeItem } from '../src/platforms/youtube';
 
 const user = (screen: string, extra: object = {}) => ({ id_str: `id-${screen}`, name: screen.toUpperCase(), screen_name: screen, followers_count: 1200, verified: false, created_at: 'Wed Oct 10 20:19:24 +0000 2018', ...extra });
 
@@ -132,5 +135,82 @@ describe('_socialgate extension (Instagram)', () => {
         expect(s.author).toEqual({ id: '5', handle: 'ani', name: 'Ani' });
         expect(s.metrics).toEqual({ likes: 40, replies: 6 });
         expect(out(node({ product_type: 'clips', video_versions: [{ url: 'https://v/x.mp4' }], play_count: 1234 })).metrics.views).toBe(1234);
+    });
+});
+
+describe('_socialgate extension (Facebook)', () => {
+    const node = (over: object = {}) => ({
+        post_id: '1234567890',
+        creation_time: 1793700000,
+        permalink_url: 'https://www.facebook.com/ani/posts/1234567890',
+        actors: [{ id: '100', name: 'Ani', url: 'https://www.facebook.com/ani.page' }],
+        comet_sections: { content: { story: {} } },
+        ...over,
+    });
+    const out = (n: object, text?: string) => (toJsonFeed({ title: 't', url: 'u', items: [{ url: 'u', title: 't', contentHtml: '', social: facebookSocial(n, text) }] }).items[0] as any)._socialgate;
+
+    test('a post carries id, time, author and hashtags, but no counters', () => {
+        const s = out(node(), 'kabar #isu dan #Isu lagi #banjir');
+        expect(s).toEqual({ platform: 'facebook', post_id: '1234567890', type: 'post', created_at: '2026-11-03T10:00:00.000Z', author: { id: '100', handle: 'ani.page', name: 'Ani' }, hashtags: ['isu', 'banjir'] });
+        expect(s.metrics).toBeUndefined();
+    });
+
+    test('a shared post is a quote of the original', () => {
+        const s = out(node({ comet_sections: { content: { story: { attached_story: { post_id: '55', actors: [{ id: '9', url: 'https://www.facebook.com/dedi' }] } } } } }));
+        expect(s.type).toBe('quote');
+        expect(s.refs).toEqual({ quoted: { id: '55', handle: 'dedi' } });
+    });
+
+    test('a profile.php author has an id but no handle; missing facts are dropped', () => {
+        const s = out({ comet_sections: { content: { story: {} } }, actors: [{ id: '7', name: 'Budi', url: 'https://www.facebook.com/profile.php?id=7' }] });
+        expect(s.author).toEqual({ id: '7', name: 'Budi' });
+        expect(s.post_id).toBeUndefined();
+        expect(s.created_at).toBeUndefined();
+    });
+});
+
+describe('_socialgate extension (TikTok)', () => {
+    const user = { id: '6', uniqueId: 'ani', nickname: 'Ani', verified: true, followerCount: 5000 };
+    const video = { id: '7000000000000000000', desc: 'lucu #fyp @budi_x', authorUniqueId: 'ani', coverUrl: 'https://c/x.jpg', playAddr: 'https://v/x.mp4', playCount: 321 };
+    const out = (v: object, u: object = user) => (toJsonFeed({ title: 't', url: 'u', items: [tiktokItem(v, u)] }).items[0] as any)._socialgate;
+
+    test('an embed video carries author, plays, tags and a time from the id', () => {
+        const s = out(video);
+        expect(s).toMatchObject({ platform: 'tiktok', post_id: '7000000000000000000', type: 'post', hashtags: ['fyp'], mentions: ['budi_x'] });
+        expect(s.created_at).toBe(new Date(Number(BigInt('7000000000000000000') >> 32n) * 1000).toISOString());
+        expect(s.author).toEqual({ id: '6', handle: 'ani', name: 'Ani', followers: 5000, verified: true });
+        expect(s.metrics).toEqual({ views: 321 });
+    });
+
+    test('numbers the payload does not give are left out, never 0', () => {
+        const s = out({ ...video, playCount: undefined }, { uniqueId: 'ani', nickname: 'Ani' });
+        expect(s.metrics).toBeUndefined();
+        expect(s.author).toEqual({ handle: 'ani', name: 'Ani' });
+    });
+});
+
+describe('_socialgate extension (YouTube)', () => {
+    const lockup = (parts: string[][]) => ({
+        content_id: 'dQw4w9WgXcQ',
+        metadata: { title: { text: 'Judul #isu' }, metadata: { metadata_rows: parts.map((row) => ({ metadata_parts: row.map((text) => ({ text: { text } })) })) } },
+        duration: { seconds: 60 },
+    });
+    const out = (video: object, channelId?: string) => (toJsonFeed({ title: 't', url: 'u', items: [youtubeItem(video as any, channelId)] }).items[0] as any)._socialgate;
+
+    test('a video carries id, channel, name and exact views', () => {
+        const s = out(lockup([['Kanal Ani'], ['1,234 views', '3 days ago']]), 'UC' + 'a'.repeat(22));
+        expect(s).toEqual({ platform: 'youtube', post_id: 'dQw4w9WgXcQ', type: 'post', author: { id: 'UC' + 'a'.repeat(22), name: 'Kanal Ani' }, metrics: { views: 1234 }, hashtags: ['isu'] });
+    });
+
+    test('rounded views and the relative time are not turned into numbers', () => {
+        const s = out(lockup([['Kanal Ani'], ['1.2K views', '3 days ago']]));
+        expect(s.metrics).toBeUndefined();
+        expect(s.created_at).toBeUndefined();
+        expect(s.author.id).toBeUndefined();
+    });
+
+    test('exactViewsOf', () => {
+        expect(exactViewsOf(['1 view'])).toBe(1);
+        expect(exactViewsOf(['12K views', 'x'])).toBeUndefined();
     });
 });
