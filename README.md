@@ -126,12 +126,16 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 
 ### TikTok
 
-No credential.
+Reading a user and the live status needs no credential; search needs `TIKTOK_COOKIE` of a logged-in account.
 
-| Route                 | Returns                                                                  |
-| --------------------- | ------------------------------------------------------------------------ |
-| `/tiktok/user/:user`  | Videos of a user                                                         |
-| `/tiktok/live/:user`  | Whether the user is live; the status is part of the item id, so a change shows up as a new item |
+| Route                     | Needs                | Returns                                                                  |
+| ------------------------- | -------------------- | ------------------------------------------------------------------------ |
+| `/tiktok/user/:user`      | none                 | Videos of a user                                                         |
+| `/tiktok/live/:user`      | none                 | Whether the user is live; the status is part of the item id, so a change shows up as a new item |
+| `/tiktok/search/:keyword` | `TIKTOK_COOKIE`      | Videos for a keyword (two pages of about 12), with likes, comments, shares, views and the author's followers |
+| `/tiktok/tag/:name`       | `TIKTOK_COOKIE`      | Latest 30 videos of a hashtag (one word, with or without `#`) |
+
+Search calls the site's own web API with the session cookie; no anti-bot signature is made or faked, and a verification request is an error (`503`). TikTok throttles a session that calls often (an empty answer, reported as `429`): poll rarely.
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localhost:3000/tiktok/live/@tiktok'
