@@ -135,7 +135,7 @@ Reading a user and the live status needs no credential; search needs `TIKTOK_COO
 | `/tiktok/search/:keyword` | `TIKTOK_COOKIE`      | Videos for a keyword (two pages of about 12), with likes, comments, shares, views and the author's followers |
 | `/tiktok/tag/:name`       | `TIKTOK_COOKIE`      | Latest 30 videos of a hashtag (one word, with or without `#`) |
 
-Search calls the site's own web API with the session cookie; no anti-bot signature is made or faked, and a verification request is an error (`503`). TikTok throttles a session that calls often (an empty answer, reported as `429`): poll rarely.
+Search calls the site's own web API with the session cookie; no anti-bot signature is made or faked, and a verification request is an error (`503`). **Experimental:** after a few dozen calls TikTok answers searches with an empty body even with a valid session (it distrusts the unsigned client, not the account); this is reported as `429`. Poll rarely and expect gaps.
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localhost:3000/tiktok/live/@tiktok'
