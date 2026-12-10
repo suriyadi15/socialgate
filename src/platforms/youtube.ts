@@ -5,11 +5,12 @@ import { Innertube, YTNodes } from 'youtubei.js';
 
 import { tryGet } from '../cache';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, hashtagsOf, type Item } from '../feed';
 import { escapeHtml, img, textToHtml } from '../html';
 import { getEnv } from '../context';
 import { getText, proxiedFetch, request } from '../http';
 import type { PostDetail } from '../post';
+import { apiKey, enrichItems, getVideoDetailApi } from './youtube-api';
 import { parseDate, parseRelativeDate } from '../time';
 
 let innertubePromise: Promise<Innertube> | undefined;
@@ -29,7 +30,17 @@ const isVideoLockup = (node: Helpers.YTNode): node is VideoLockup => node instan
 
 const metadataTexts = (video: YTNodes.LockupView) => (video.metadata?.metadata?.metadata_rows ?? []).flatMap((row) => row.metadata_parts ?? []).map((part) => part.text?.text);
 
-const toItem = (video: VideoLockup): Item => {
+/** Views only when the lockup gives an exact count ("1,234 views"); "1.2K views" is rounded, so it is left out. */
+export const exactViewsOf = (texts: Array<string | undefined>): number | undefined => {
+    const match = texts.map((text) => text?.trim().match(/^(\d{1,3}(?:,\d{3})*|\d+) views?$/i)).find(Boolean);
+    return match ? Number(match[1].replaceAll(',', '')) : undefined;
+};
+
+/**
+ * The lockup has no likes, comments or exact publish time ("3 days ago"), so `createdAt` and those metrics stay out.
+ * `channelId` is only known when the feed is the one of a channel (not a playlist, whose videos belong to many channels).
+ */
+export const toItem = (video: VideoLockup, channelId?: string): Item => {
     const id = video.content_id;
     const image = `https://i.ytimg.com/vi/${id}/maxresdefault.jpg`;
     const rows = (video.metadata?.metadata?.metadata_rows ?? []).filter((row) => row.metadata_parts?.length);
@@ -43,6 +54,14 @@ const toItem = (video: VideoLockup): Item => {
         image,
         published: published ? parseRelativeDate(published) : undefined,
         attachments: [{ url: `https://www.youtube.com/embed/${id}`, mimeType: 'text/html', durationInSeconds: video.duration?.seconds || undefined }],
+        social: {
+            platform: 'youtube',
+            postId: id,
+            type: 'post',
+            author: { id: channelId, name: rows.length > 1 ? rows[0].metadata_parts?.[0]?.text?.text : undefined },
+            metrics: { views: exactViewsOf(metadataTexts(video)) },
+            hashtags: hashtagsOf(video.metadata?.title?.text),
+        },
     };
 };
 
@@ -86,7 +105,7 @@ export const getChannelFeed = (channelId: string, shorts = false): Promise<Feed>
             url: `https://www.youtube.com/channel/${channelId}`,
             description: channel.metadata.description,
             icon: channel.metadata.avatar?.[0]?.url,
-            items: videos.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video)),
+            items: await enrichItems(videos.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video, channelId))),
         };
     });
 };
@@ -100,7 +119,7 @@ export const getPlaylistFeed = (playlistId: string): Promise<Feed> =>
             url: `https://www.youtube.com/playlist?list=${playlistId}`,
             description: playlist.info.description || undefined,
             icon: playlist.info.thumbnails?.[0]?.url,
-            items: playlist.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video)),
+            items: await enrichItems(playlist.videos.filter((video) => isVideoLockup(video)).map((video) => toItem(video))),
         };
     });
 
@@ -212,7 +231,7 @@ export const getLiveFeed = (channelId: string): Promise<Feed> => {
             description: channel.metadata.description,
             icon: channel.metadata.avatar?.[0]?.url,
             items: videos.map((video, index) => {
-                const item = toItem(video);
+                const item = toItem(video, channelId);
                 const { description, startTimestamp } = infos[index];
                 return {
                     ...item,
@@ -442,6 +461,9 @@ export const youtubeVideoIdOf = (value: string): string => {
 /** Details of one video: title, description, channel, views, likes, duration and thumbnails. */
 export const getVideoDetail = (rawId: string): Promise<PostDetail> => {
     const id = youtubeVideoIdOf(rawId);
+    if (apiKey()) {
+        return getVideoDetailApi(id);
+    }
     return guard('video', async () => {
         const info: any = await (await getInnertube()).getBasicInfo(id);
         const basic = info.basic_info;

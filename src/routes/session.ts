@@ -1,9 +1,10 @@
-import { getInstagramSession } from '../platforms/instagram';
+import { getInstagramSession, getProfile as getInstagramProfile } from '../platforms/instagram';
+import { getChannelProfile } from '../platforms/youtube-api';
 import { deleteInstagram, postInstagram } from '../platforms/instagram-post';
-import { getThreadsSession } from '../platforms/threads';
+import { getProfile as getThreadsProfile, getThreadsSession } from '../platforms/threads';
 import { nextReportThreads, startReportThreads } from '../platforms/threads-report';
 import { deleteThreads, postThreads } from '../platforms/threads-post';
-import { getTiktokSession } from '../platforms/tiktok';
+import { getProfile as getTiktokProfile, getTiktokSession } from '../platforms/tiktok';
 import { getFacebookSession } from '../platforms/facebook';
 import { nextReportFacebook, startReportFacebook } from '../platforms/facebook-report';
 import { deleteFacebook, postFacebook } from '../platforms/facebook-post';
@@ -81,6 +82,7 @@ export const actions: Record<string, ActionRoutes> = {
     },
     instagram: {
         '/session': { GET: () => getInstagramSession() },
+        '/profile/:handle': { GET: ({ params }) => getInstagramProfile(params.handle) },
         '/login': { POST: () => loginMeta('instagram') },
         '/post': { POST: ({ body }) => postInstagram(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params, query }) => deleteInstagram(params.id, query.media) },
@@ -97,11 +99,16 @@ export const actions: Record<string, ActionRoutes> = {
     },
     threads: {
         '/session': { GET: () => getThreadsSession() },
+        '/profile/:handle': { GET: ({ params }) => getThreadsProfile(params.handle) },
         '/login': { POST: () => loginMeta('threads') },
         '/post': { POST: ({ body }) => postThreads(asPostInput(body)) },
         '/post/:id': { DELETE: ({ params }) => deleteThreads(params.id) },
         '/report': { POST: ({ body }) => startReportThreads(asReportStart(body)) },
         '/report/next': { POST: ({ body }) => nextReportThreads(asReportNext(body)) },
     },
-    tiktok: { '/session': { GET: () => getTiktokSession() } },
+    tiktok: {
+        '/session': { GET: () => getTiktokSession() },
+        '/profile/:handle': { GET: ({ params }) => getTiktokProfile(params.handle) },
+    },
+    youtube: { '/profile/:handle': { GET: ({ params }) => getChannelProfile(params.handle) } },
 };

@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import { tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, hashtagsOf, type Item, mentionsOf, type SocialMeta } from '../feed';
 import { escapeHtml, img, textToHtml } from '../html';
 import { getText, request, requestWithin } from '../http';
 import type { PostDetail } from '../post';
@@ -235,6 +235,30 @@ const fetchStories = (friendlyName: string, docId: string, variables: Record<str
         }
     );
 
+const usernameOf = (url: unknown) => (typeof url === 'string' ? url.match(/facebook\.com\/(?!profile\.php)([\w.]+)/)?.[1] : undefined);
+
+/**
+ * Facts of a story of a page, group or search feed. The feed payload carries no reaction, comment or share counts and no follower counts,
+ * so `metrics` and `author.followers` stay out; a shared post (`attached_story`) is a quote of the original.
+ */
+export const socialOf = (node: any, ownText: string | undefined): SocialMeta => {
+    const story = node.comet_sections?.content?.story;
+    const actor = node.actors?.[0];
+    const original = story?.attached_story;
+    const originalActor = original?.actors?.[0];
+    const created = parseDate(node.creation_time);
+    return {
+        platform: 'facebook',
+        postId: node.post_id === undefined ? undefined : String(node.post_id),
+        type: original ? 'quote' : 'post',
+        createdAt: created?.toISOString(),
+        author: { id: actor?.id === undefined ? undefined : String(actor.id), handle: usernameOf(actor?.url), name: actor?.name },
+        refs: original ? { quoted: { id: original.post_id === undefined ? undefined : String(original.post_id), handle: usernameOf(originalActor?.url) } } : undefined,
+        // Hashtags of the shared post belong to the original, not to this post
+        hashtags: hashtagsOf(ownText),
+    };
+};
+
 const storiesToItems = (stories: any[]): Item[] =>
     stories.map((node) => {
         const story = node.comet_sections.content.story;
@@ -246,9 +270,9 @@ const storiesToItems = (stories: any[]): Item[] =>
             url: node.permalink_url,
             published: parseDate(node.creation_time),
             author: node.actors[0].name,
+            social: socialOf(node, own.text),
         };
     });
-
 
 export const getPageFeed = async (id: string): Promise<Feed> => {
     if (!/^[\w.-]{1,100}$/.test(id)) {
@@ -549,9 +573,9 @@ const postIdOf = (link: string): string | undefined => {
  * One post by id, `pfbid…` or URL. Best effort: Facebook has no stable page for a bare id, so the post page is read the way
  * a browser would. Most posts need FACEBOOK_COOKIE; without it only the Open Graph tags of public posts are available.
  */
-export const getPostDetail = async (target: string): Promise<PostDetail> => {
+/** Opens the page of one post: the link is checked and rebuilt, redirects stay within Facebook, a login wall is an error. */
+const openPost = async (target: string) => {
     const cookie = getEnv('FACEBOOK_COOKIE');
-    // A link is checked and rebuilt first, and redirects (share/, fb.watch) are followed only within Facebook
     const url = /^https?:\/\//.test(target) ? facebookPostUrl(target) : `${baseUrl}/${facebookTargetId(target)}`;
     const { response, url: finalUrl } = await requestWithin(url, isFacebookHost, { headers: cookie ? { cookie } : {} });
     const id = postIdOf(finalUrl) ?? postIdOf(url) ?? new URL(url).pathname.split('/').findLast(Boolean)!;
@@ -563,6 +587,11 @@ export const getPostDetail = async (target: string): Promise<PostDetail> => {
     if (/^\/(?:login|checkpoint)/.test(new URL(finalUrl).pathname)) {
         throw needsCredential(cookie ? 'Facebook refused FACEBOOK_COOKIE, it is expired or blocked.' : 'Facebook asked for a login, send FACEBOOK_COOKIE.');
     }
+    return { cookie, url, finalUrl, id, $ };
+};
+
+export const getPostDetail = async (target: string): Promise<PostDetail> => {
+    const { cookie, url, finalUrl, id, $ } = await openPost(target);
     const stories: any[] = [];
     for (const script of $('script[data-sjs]').toArray()) {
         const text = $(script).text();
@@ -656,4 +685,97 @@ export const getFacebookSession = async () => {
         recordSession({ FACEBOOK_COOKIE: next });
     }
     return { account: { id: jar.c_user } };
+};
+
+type CommentNode = { legacy_fbid?: string; depth?: number; body?: { text?: string }; author?: { id?: string; name?: string; url?: string }; created_time?: number; feedback?: { replies_fields?: { total_count?: number } } };
+
+/** Every `Comment` object of the payloads Facebook embeds in the page. The same comment is stored more than once (some copies partial), so copies are merged by id. */
+export const commentNodes = ($: ReturnType<typeof load>): CommentNode[] => {
+    const found: any[] = [];
+    const seen = new Set<unknown>();
+    const walk = (value: any) => {
+        if (!value || typeof value !== 'object' || seen.has(value)) {
+            return;
+        }
+        seen.add(value);
+        if (value.__typename === 'Comment') {
+            found.push(value);
+        }
+        for (const child of Object.values(value)) {
+            walk(child);
+        }
+    };
+    for (const script of $('script[data-sjs], script[type="application/json"]').toArray()) {
+        try {
+            walk(JSON.parse($(script).text()));
+        } catch {
+            // not JSON
+        }
+    }
+    const merged = new Map<string, CommentNode>();
+    for (const node of found as CommentNode[]) {
+        const id = node.legacy_fbid;
+        if (!id) {
+            continue;
+        }
+        const previous = merged.get(id);
+        // The copy with the text wins; a depth seen on any copy is kept
+        const best = previous?.body?.text && !node.body?.text ? previous : { ...previous, ...node };
+        merged.set(id, { ...best, depth: previous?.depth ?? node.depth });
+    }
+    return [...merged.values()];
+};
+
+/** A comment as a reply to its post. Facebook gives no reaction count per comment here, so `likes` stays out. */
+export const commentItem = (node: CommentNode, postUrl: string, postId: string): Item | undefined => {
+    const text = node.body?.text?.trim();
+    if (!node.legacy_fbid || !text) {
+        return;
+    }
+    const created = typeof node.created_time === 'number' ? parseDate(node.created_time) : undefined;
+    const replies = node.feedback?.replies_fields?.total_count;
+    return {
+        url: `${postUrl}${postUrl.includes('?') ? '&' : '?'}comment_id=${node.legacy_fbid}`,
+        title: text.split('\n')[0].slice(0, 120),
+        contentHtml: `<p>${textToHtml(text)}</p>`,
+        author: node.author?.name,
+        published: created,
+        social: {
+            platform: 'facebook',
+            postId: node.legacy_fbid,
+            type: 'reply',
+            createdAt: created?.toISOString(),
+            author: { id: node.author?.id, handle: usernameOf(node.author?.url), name: node.author?.name },
+            metrics: typeof replies === 'number' ? { replies } : undefined,
+            refs: { replyTo: { id: postId } },
+            hashtags: hashtagsOf(text),
+            mentions: mentionsOf(text),
+        },
+    };
+};
+
+/**
+ * The comments Facebook shows with a post (the first ones, up to about 20): top-level comments, plus those whose depth the page did not tell.
+ * Replies to comments (depth 1 and deeper) are left out. Needs FACEBOOK_COOKIE for most posts.
+ */
+export const getCommentsFeed = async (target: string): Promise<Feed> => {
+    const { finalUrl, id, $ } = await openPost(target);
+    const stories: any[] = [];
+    for (const script of $('script[data-sjs]').toArray()) {
+        const text = $(script).text();
+        if (text.includes('"__typename":"Story"')) {
+            try {
+                collectStories(JSON.parse(text), stories);
+            } catch {
+                // another kind of payload
+            }
+        }
+    }
+    const story = stories.find((node) => node.post_id === id || node.id === id || node.permalink_url?.includes(id));
+    const postId = String(story?.post_id ?? id);
+    const items = commentNodes($)
+        .filter((node) => node.depth === undefined || node.depth === 0)
+        .flatMap((node) => commentItem(node, finalUrl, postId) ?? [])
+        .toSorted((a, b) => (b.published?.getTime() ?? 0) - (a.published?.getTime() ?? 0));
+    return { title: `Comments of ${postId} - Facebook`, url: finalUrl, items };
 };

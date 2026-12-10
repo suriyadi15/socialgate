@@ -5,7 +5,7 @@ import { ClientTransaction, fetchXDocument } from 'x-client-transaction-id';
 import { putCache, tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, type Item, numberOf, type SocialMeta } from '../feed';
 import { request } from '../http';
 import type { PostDetail, PostMedia } from '../post';
 
@@ -349,10 +349,19 @@ const hydrateLegacyTweet = (legacy: any, tweet: any) => {
     const userResult = tweet.core?.user_results?.result;
     if (userResult) {
         legacy.user = {
+            id_str: userResult.rest_id,
             name: userResult.core?.name,
             screen_name: userResult.core?.screen_name,
             profile_image_url_https: userResult.avatar?.image_url,
+            followers_count: userResult.legacy?.followers_count ?? userResult.relationship_counts?.followers,
+            verified: userResult.is_blue_verified ?? userResult.verification?.verified,
+            created_at: userResult.core?.created_at ?? userResult.legacy?.created_at,
         };
+    }
+    // X reports views next to the tweet, not inside `legacy`
+    const views = Number(tweet.views?.count);
+    if (views > 0) {
+        legacy.views_count = views;
     }
     legacy.id_str = tweet.rest_id ?? legacy.id_str;
     const note = tweet.note_tweet?.note_tweet_results?.result;
@@ -590,6 +599,31 @@ export const toItem = (original: any): Item => {
         published: parseTwitterDate(tweet.created_at),
         author: user?.name,
         tags: (tweet.entities?.hashtags ?? []).map((h: any) => h.text),
+        social: socialOf(original, retweet, quote),
+    };
+};
+
+/**
+ * Structured facts of a timeline tweet. For a repost the author, id and time are the reposter's own and the original is only referenced:
+ * its text and numbers belong to the original post, so they are not repeated (and not double counted).
+ */
+const socialOf = (original: any, retweet: any, quote: any): SocialMeta => {
+    const user = original.user ?? {};
+    const author = { id: original.user_id_str ?? user.id_str, handle: user.screen_name, name: user.name, followers: numberOf(user.followers_count), verified: typeof user.verified === 'boolean' ? user.verified : undefined, createdAt: parseTwitterDate(user.created_at)?.toISOString() };
+    const base = { platform: 'x', postId: original.id_str, createdAt: parseTwitterDate(original.created_at)?.toISOString(), author };
+    if (retweet) {
+        return { ...base, type: 'repost', refs: { reposted: { id: retweet.id_str, handle: retweet.user?.screen_name, createdAt: parseTwitterDate(retweet.created_at)?.toISOString() } } };
+    }
+    return {
+        ...base,
+        type: original.in_reply_to_status_id_str ? 'reply' : quote ? 'quote' : 'post',
+        metrics: { likes: numberOf(original.favorite_count), replies: numberOf(original.reply_count), reposts: numberOf(original.retweet_count), quotes: numberOf(original.quote_count), views: numberOf(original.views_count) },
+        refs: {
+            replyTo: original.in_reply_to_status_id_str ? { id: original.in_reply_to_status_id_str, handle: original.in_reply_to_screen_name } : undefined,
+            quoted: quote ? { id: quote.id_str, handle: quote.user?.screen_name, createdAt: parseTwitterDate(quote.created_at)?.toISOString() } : undefined,
+        },
+        hashtags: (original.entities?.hashtags ?? []).map((h: any) => h.text),
+        mentions: (original.entities?.user_mentions ?? []).map((m: any) => m.screen_name),
     };
 };
 

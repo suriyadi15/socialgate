@@ -1,6 +1,6 @@
 import { getEnv } from './context';
 import { badRequest, HttpError, needsCredential, notFound } from './errors';
-import { fetchProxy, proxyErrorMessage } from './socks';
+import { assertTunnelOpened, fetchProxy, proxyErrorMessage } from './socks';
 
 const defaultUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36';
 
@@ -84,6 +84,7 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
                 // Bun's own option, undici dispatchers are ignored by Bun; a SOCKS proxy goes through the local bridge
                 proxy: await fetchProxy(getEnv('PROXY_URI')),
             } as RequestInit);
+            assertTunnelOpened(url, response, getEnv('PROXY_URI'));
             if (response.status >= 500 && attempt < retries) {
                 lastError = new Error(`${response.status} from ${new URL(url).host}`);
                 // eslint-disable-next-line no-await-in-loop
@@ -149,7 +150,9 @@ export const proxiedFetch = async (input: RequestInfo | URL, init?: RequestInit)
     const url = input instanceof Request ? input.url : input.toString();
     const proxy = getEnv('PROXY_URI');
     try {
-        return await fetch(url, { method: input instanceof Request ? input.method : undefined, ...init, proxy: await fetchProxy(proxy) } as RequestInit);
+        const response = await fetch(url, { method: input instanceof Request ? input.method : undefined, ...init, proxy: await fetchProxy(proxy) } as RequestInit);
+        assertTunnelOpened(url, response, proxy);
+        return response;
     } catch (error) {
         // The library shows this error to its caller: keep the proxy credentials out of it
         if (error instanceof Error) {

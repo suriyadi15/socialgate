@@ -1,4 +1,4 @@
-import { getGroupFeed, getPageFeed, getPhotosFeed, getReelsFeed, getSearchFeed } from '../platforms/facebook';
+import { getCommentsFeed, getGroupFeed, getPageFeed, getPhotosFeed, getReelsFeed, getSearchFeed } from '../platforms/facebook';
 import type { Routes } from './types';
 
 export const facebook: Routes = {
@@ -7,4 +7,5 @@ export const facebook: Routes = {
     '/photos/:id': ({ id }) => getPhotosFeed(id),
     '/reels/:id': ({ id }) => getReelsFeed(id),
     '/search/:keyword': ({ keyword }) => getSearchFeed(keyword),
+    '/comments/:id': ({ id }) => getCommentsFeed(id),
 };

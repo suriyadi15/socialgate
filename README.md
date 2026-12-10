@@ -46,9 +46,11 @@ curl -H 'Authorization: Bearer change-me' \
 
 Every route answers JSON Feed 1.1. `limit`, `Cache-Control: no-cache` and the credentials work the same on all of them. The query options of a route are listed in its table, for the rest of RSSHub's `:routeParams` (display tweaks such as `showAuthorInTitle`) there is no equivalent.
 
+Feed items may carry a `_socialgate` object (every platform except the community, shows, charts, subscriptions and live-status feeds) with the structured facts of the post: `platform`, `post_id`, `type` (`post`/`reply`/`quote`/`repost`), `created_at`, `author` (`handle`, `name`, `followers`, `verified`, ...), `metrics` (`likes`, `replies`, `reposts`, `quotes`, `views`), `refs` (`reply_to`, `quoted`, `reposted`), `hashtags`, `mentions`. Missing facts are omitted. A repost is its own item (own id, time and author) that points to the original; it carries no numbers of its own. How much a platform fills depends on its feed payload: X is the fullest; Facebook gives no counters, TikTok only `views`, YouTube only exact `views` and no time (see CHANGELOG 0.11.0).
+
 Single posts by id: see [Post details](#post-details).
 
-Platforms: [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
+Platforms: [Mastodon](#mastodon) · [Telegram](#telegram) · [X / Twitter](#x--twitter) · [Instagram](#instagram) · [Threads](#threads) · [Facebook](#facebook) · [TikTok](#tiktok) · [YouTube](#youtube)
 
 ### X / Twitter
 
@@ -81,6 +83,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 | `/instagram/stories/:user`     | `INSTAGRAM_COOKIE`                                  | Current stories of a user                 |
 | `/instagram/highlights/:user`  | `INSTAGRAM_COOKIE`                                  | Highlighted stories of a user             |
 | `/instagram/tags/:tag`         | `INSTAGRAM_COOKIE`                                  | Top posts of a hashtag, without the `#`   |
+| `/instagram/comments/:id`      | `INSTAGRAM_COOKIE`                                  | Newest top-level comments of a post (shortcode, media id or URL), as replies; about 15 |
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
@@ -110,6 +113,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 | `/facebook/group/:id`  | optional `FACEBOOK_COOKIE` (public groups; most need it)         | Posts of a group, `:id` is a number or a group name |
 | `/facebook/photos/:id` | optional `FACEBOOK_COOKIE`                                        | Photos of a page or profile          |
 | `/facebook/search/:keyword` | `FACEBOOK_COOKIE`                                          | Posts matching a keyword, newest first |
+| `/facebook/comments/:id`    | `FACEBOOK_COOKIE`                                          | Comments embedded in a post page (post link, percent-encoded): top-level, up to about 20, as replies |
 | `/facebook/reels/:id`  | optional `FACEBOOK_COOKIE`                                        | Reels of a page or profile           |
 
 One post is read with `/facebook/post/:id` and `/instagram/post/:id` (see Post details). A Facebook `:id` may be a percent-encoded link: `/<page>/posts/<id or pfbid>`, `permalink.php?story_fbid=&id=`, `story.php?story_fbid=&id=`, `watch?v=`, `/reel/<id>`, `/<page>/videos/<id>`, `photo?fbid=`, `/groups/<group>/posts|permalink/<id>`, `/share/p|r|v/<token>` and `fb.watch/<token>`. Any other host or link is `400` before anything is fetched, tracking parameters are dropped, and redirects are followed only while they stay on Facebook. A login wall is `503` (send the cookie).
@@ -122,16 +126,42 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 
 ### TikTok
 
-No credential.
+Reading a user and the live status needs no credential; search, hashtag and comments need `TIKTOK_COOKIE` of a logged-in account.
 
-| Route                 | Returns                                                                  |
-| --------------------- | ------------------------------------------------------------------------ |
-| `/tiktok/user/:user`  | Videos of a user                                                         |
-| `/tiktok/live/:user`  | Whether the user is live; the status is part of the item id, so a change shows up as a new item |
+| Route                     | Needs                | Returns                                                                  |
+| ------------------------- | -------------------- | ------------------------------------------------------------------------ |
+| `/tiktok/user/:user`      | none                 | Videos of a user                                                         |
+| `/tiktok/live/:user`      | none                 | Whether the user is live; the status is part of the item id, so a change shows up as a new item |
+| `/tiktok/search/:keyword` | `TIKTOK_COOKIE`      | Videos for a keyword (two pages of about 12), with likes, comments, shares, views and the author's followers |
+| `/tiktok/tag/:name`       | `TIKTOK_COOKIE`      | Latest 30 videos of a hashtag (one word, with or without `#`) |
+| `/tiktok/comments/:id`   | `TIKTOK_COOKIE`      | Top-level comments of a video (first page, about 30; `:id` = video id or URL) |
+
+Search, hashtag and comments call the site's own web API with the session cookie; no anti-bot signature is made or faked, and a verification request is an error (`503`). **Experimental:** after a few calls TikTok challenges an automated client with a captcha (empty body plus a `bdturing-verify` header), also a real Chrome that only carries the same cookies; this is reported as `503` and never solved. Poll rarely and expect gaps.
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localhost:3000/tiktok/live/@tiktok'
 ```
+
+### Mastodon
+
+The public API of one instance, no account and no key. The instance is part of the target: `tag@instance` or `account@instance`. It must be a public hostname resolving to public addresses; redirects are not followed.
+
+| Route                         | Needs | Returns                                                      |
+| ----------------------------- | ----- | ------------------------------------------------------------ |
+| `/mastodon/tag/:target`       | none  | Latest public statuses with a hashtag, e.g. `banjir@mastodon.social` |
+| `/mastodon/user/:target`      | none  | Latest statuses of an account, e.g. `Gargron@mastodon.social` |
+
+Counts are exact (the server gives them). Boosts are `repost` items that point to the original with its time; replies are `reply` items.
+
+### Telegram
+
+Public channels only, read from the web preview (`t.me/s/<channel>`): no account, no key. Not for groups, private channels, or channels with the preview off (`404`).
+
+| Route                                  | Needs | Returns                                                                                           |
+| -------------------------------------- | ----- | ------------------------------------------------------------------------------------------------- |
+| `/telegram/channel/:name`              | none  | Latest messages of a channel, newest first. `?before=<message number>` pages back (about 20 each) |
+
+Views and subscriber counts are rounded by Telegram above a thousand (`1.45M`), so they are approximate. Replies and forwards from a public channel are `reply` and `repost` items with `refs`.
 
 ### YouTube
 
@@ -147,6 +177,9 @@ Only subscriptions needs credentials. `:username` is a handle (`@NASA`) or a cha
 | `/youtube/live/:username`                  | none                                                                    | Live, upcoming and past streams; the state is the item `tags`  |
 | `/youtube/shows/:username`                 | none                                                                    | Shows of a channel                                             |
 | `/youtube/charts/:category?/:country?`     | none                                                                    | YouTube Music charts. `category`: `TopVideos` (default), `TopSongs`, `TopArtists`, `TrendingVideos`; `country` a code such as `us`, default global. `?country=` also works for the default category |
+| `/youtube/search/:keyword`                 | `YOUTUBE_API_KEY`                                                       | Newest videos for a keyword (Data API, 100 quota units a call). `?limit=`, `?lang=`, `?region=`, `?after=` |
+| `/youtube/comments/:id`                    | `YOUTUBE_API_KEY`                                                       | Newest top-level comments of a video id, as replies (1 quota unit) |
+| `/youtube/profile/:handle`                 | `YOUTUBE_API_KEY`                                                       | JSON, not a feed: public channel facts (`followers` = subscribers, rounded by the API for big channels). Handle or channel id |
 | `/youtube/subscriptions`                   | `YOUTUBE_CLIENT_ID` + `YOUTUBE_CLIENT_SECRET` + `YOUTUBE_REFRESH_TOKEN` | Latest uploads of the channels an account subscribes to        |
 
 `/youtube/charts` depends on a web key of the charts site that RSSHub ships and Google may revoke; it answers 502 while that is the case.
@@ -192,7 +225,7 @@ curl -H 'Authorization: Bearer change-me' 'http://localhost:3000/youtube/video/h
 - Verified against the live platforms: X (tweets with text, photo, video, quote and retweet), Threads, Instagram (public), TikTok, YouTube, Facebook (text posts, reels and videos of a page, with a cookie, no proxy). Not tried yet: Facebook photo posts and groups, Instagram with a cookie, private posts.
 - Facebook has no stable post page for a bare id, so the page is read like a browser. Counts in the page are rounded and localized (`8,8 rb`), so `likes` of a popular post is approximate. When no post data is found, only the Open Graph tags are returned.
 - A retweet answers with its own id, account and time, and the retweeted post in `quoted` (the top-level `text`, `media` and `metrics` are empty).
-- YouTube: no like count or publish date (the player data does not carry them), `createdAt` is only set for streams.
+- YouTube: without `YOUTUBE_API_KEY` there is no like count or publish date (the player data does not carry them) and `createdAt` is only set for streams; with a key they come from the Data API.
 
 ## Write API
 
@@ -385,6 +418,7 @@ CONTENT_TTL=3600     # seconds details (user ids, tokens, ...) are cached
 | `TIKTOK_COOKIE`      | `sessionid=abcdef0123456789` (session check only)                                                   |
 | `FACEBOOK_COOKIE`    | `c_user=100012345678901; xs=12%3AAbCdEf%3A2%3A1712345678%3A-1%3A-1; datr=AbCdEfGhIjKl`               |
 | `TWITTER_CONSUMER_KEY` / `TWITTER_CONSUMER_SECRET` | API key and secret of a developer app (`/twitter/trends` only)                                      |
+| `YOUTUBE_API_KEY` | A YouTube Data API v3 key. With it, `/youtube/search`, `/youtube/comments` work and the channel, playlist and video routes get the exact publish time, likes and comment count (header `X-Gate-Config` only; quota is the key's own: 10,000 units a day by default) |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` / `YOUTUBE_REFRESH_TOKEN` | OAuth client of a Google Cloud project with the YouTube Data API enabled, and a refresh token of the account for the scope `https://www.googleapis.com/auth/youtube.readonly` (`/youtube/subscriptions` only) |
 | `TWITTER_USER_AGENT` | `Mozilla/5.0 (Macintosh; ...) Chrome/142.0.0.0 Safari/537.36` (the user agent of the browser the cookies came from; `sec-ch-ua*` headers are derived from it, Firefox/Safari send none) |
 | `TWITTER_USERNAME` / `TWITTER_PASSWORD` / `TWITTER_EMAIL` | Login credentials of the X account (`POST /twitter/login` only): the password plus the username or the email as the identifier |

@@ -4,7 +4,7 @@ import { CookieJar } from 'tough-cookie';
 import { tryGet } from '../cache';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed, Item } from '../feed';
+import { type Feed, type Item, numberOf } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { request, requestWithin } from '../http';
 import type { PostDetail, PostMedia } from '../post';
@@ -34,6 +34,8 @@ type User = {
     profile_pic_url: string;
     hd_profile_pic_url_info?: { url: string };
 };
+
+import { compactProfile, followersOf, type Profile } from '../profile';
 
 const csrfOf = async (jar: CookieJar) => (await jar.getCookieString(baseUrl)).match(/csrftoken=([^;]+)/)?.[1];
 
@@ -113,6 +115,20 @@ const findKey = (value: any, key: string): any => {
 const guestUser = (html: string): User | undefined =>
     [...html.matchAll(/data-sjs>([^<]*"xig_user_by_username":[^<]*)<\/script>/g)].map((m) => findKey(JSON.parse(m[1]), 'xig_user_by_username')).find((user) => user?.full_name !== undefined);
 
+/** Follower count of the public profile page: the guest user object or the older `edge_followed_by`. */
+export const profileOf = (html: string, username: string): Profile => {
+    const guest: any = guestUser(html);
+    const edge = html.match(/"edge_followed_by":\{"count":(\d+)\}/)?.[1];
+    return compactProfile({
+        platform: 'instagram',
+        id: guest?.id === undefined ? html.match(/"profile_id":"(\d+)"/)?.[1] : String(guest.id),
+        handle: guest?.username ?? username,
+        name: guest?.full_name,
+        followers: followersOf(guest?.follower_count ?? (edge === undefined ? undefined : Number(edge))),
+        verified: typeof guest?.is_verified === 'boolean' ? guest.is_verified : undefined,
+    });
+};
+
 const mapLimit = async <T, R>(list: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> => {
     const out: R[] = Array.from({ length: list.length });
     let next = 0;
@@ -136,7 +152,7 @@ const renderMedia = (media: any, summary: string, alt?: string) => {
     return media.media_type === 2 || media.video_versions?.length ? `${text}${video(media.video_versions[0].url, image.url)}` : `${text}${img(image.url, alt)}`;
 };
 
-const renderItem = (node: any): Item => {
+export const renderItem = (node: any): Item => {
     const summary: string = node.caption?.text ?? '';
     let html: string;
     switch (node.product_type) {
@@ -169,6 +185,16 @@ const renderItem = (node: any): Item => {
         contentHtml: html,
         author: node.user?.username,
         published: timestamp ? parseDate(timestamp) : undefined,
+        social: {
+            platform: 'instagram',
+            postId: String(node.pk),
+            type: 'post',
+            createdAt: timestamp ? parseDate(timestamp)?.toISOString() : undefined,
+            author: { id: node.user?.pk === undefined ? undefined : String(node.user.pk), handle: node.user?.username, name: node.user?.full_name, verified: typeof node.user?.is_verified === 'boolean' ? node.user.is_verified : undefined },
+            metrics: { likes: numberOf(node.like_count), replies: numberOf(node.comment_count), views: numberOf(node.play_count ?? node.view_count ?? node.ig_play_count) },
+            hashtags: [...summary.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
+            mentions: [...summary.matchAll(/@([\w.]+)/g)].map((m) => m[1].replace(/\.+$/, '')).filter(Boolean),
+        },
     };
 };
 
@@ -232,6 +258,16 @@ const profileQuery = (session: Awaited<ReturnType<typeof openProfile>>) =>
         session.tokens,
         session.jar
     );
+
+/** Public profile (the cookie is optional). */
+export const getProfile = async (username: string): Promise<Profile> => {
+    const name = username.startsWith('@') ? username.slice(1) : username;
+    if (!/^[\w.]{1,30}$/.test(name)) {
+        throw badRequest('Invalid Instagram user.');
+    }
+    const session = await openProfile(name, getEnv('INSTAGRAM_COOKIE'));
+    return profileOf(session.html, name);
+};
 
 /** The profile of a user the cookie may look at, for stories and highlights. */
 const visibleUser = async (username: string) => {
@@ -456,6 +492,60 @@ export const getPostDetail = async (target: string): Promise<PostDetail> => {
         hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]),
         mentions: [...text.matchAll(/@([\w.]+)/g)].map((m) => m[1]),
         raw: node,
+    };
+};
+
+/** A top-level comment as a reply to its post. `postId` is the media id of the post (the key a reply points to). */
+export const commentItem = (comment: any, code: string, postId: string): Item | undefined => {
+    const id = comment?.pk === undefined ? undefined : String(comment.pk);
+    const text: string = typeof comment?.text === 'string' ? comment.text : '';
+    if (!id || !text) {
+        return;
+    }
+    const user = comment.user ?? {};
+    const created = parseDate(comment.created_at_utc ?? comment.created_at);
+    return {
+        url: `${baseUrl}/p/${code}/c/${id}/`,
+        title: text.split('\n')[0].slice(0, 120),
+        contentHtml: `<p>${textToHtml(text)}</p>`,
+        author: user.username,
+        published: created,
+        social: {
+            platform: 'instagram',
+            postId: id,
+            type: 'reply',
+            createdAt: created?.toISOString(),
+            author: { id: user.pk === undefined && user.id === undefined ? undefined : String(user.pk ?? user.id), handle: user.username, name: user.full_name || undefined, verified: typeof user.is_verified === 'boolean' ? user.is_verified : undefined },
+            metrics: { likes: numberOf(comment.comment_like_count), replies: numberOf(comment.child_comment_count) },
+            refs: { replyTo: { id: postId } },
+            hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1].toLowerCase()),
+            mentions: [...text.matchAll(/@([\w.]+)/g)].map((m) => m[1].toLowerCase()),
+        },
+    };
+};
+
+/** Newest top-level comments of a post (the first page the web app shows). Needs INSTAGRAM_COOKIE: the API refuses anonymous readers. */
+export const getCommentsFeed = async (target: string): Promise<Feed> => {
+    const code = instagramCodeOf(target);
+    const mediaId = shortcodeToId(code);
+    const cookie = requireCookie('comments');
+    const jar = await cookieJarOf(cookie);
+    const page = await loadPage(`${baseUrl}/p/${code}/`, jar);
+    if (page.url.includes('/accounts/login/') || !(await checkLogin(jar))) {
+        throw refusedCookie(cookie);
+    }
+    const response = await request(`${baseUrl}/api/v1/media/${mediaId}/comments/?can_support_threading=true&permalink_enabled=false`, { headers: await apiHeaders(jar) });
+    if (response.status === 404) {
+        throw notFound(`Instagram post ${code} not found.`);
+    }
+    if (!response.ok) {
+        throw new HttpError(response.status === 429 ? 429 : 502, `Instagram answered ${response.status} for the comments of ${code}.`);
+    }
+    const body = (await response.json()) as { comments?: unknown[]; comments_disabled?: boolean };
+    return {
+        title: `Comments of ${code} - Instagram`,
+        url: `${baseUrl}/p/${code}/`,
+        items: (Array.isArray(body.comments) ? body.comments : []).flatMap((comment) => commentItem(comment, code, String(mediaId)) ?? []),
     };
 };
 

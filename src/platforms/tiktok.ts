@@ -6,11 +6,12 @@ import { load } from 'cheerio';
 import { tryGet } from '../cache';
 import { getEnv } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
-import type { Feed } from '../feed';
+import { type Feed, hashtagsOf, type Item, mentionsOf, numberOf } from '../feed';
 import { escapeHtml } from '../html';
 import { getJson, getText, request } from '../http';
 import type { PostDetail } from '../post';
 import { toNumber } from '../post';
+import { compactProfile, followersOf, type Profile } from '../profile';
 
 const baseUrl = 'https://www.tiktok.com';
 
@@ -29,7 +30,41 @@ export const solveWafChallenge = (cs: string) => {
     return Buffer.from(JSON.stringify(challenge)).toString('base64');
 };
 
-export const getUserFeed = async (user: string): Promise<Feed> => {
+export const videoToItem = (video: any, userInfo: any): Item => ({
+            url: `${baseUrl}/@${video.authorUniqueId}/video/${video.id}`,
+            title: video.desc,
+            contentHtml: `<video controls loop preload="metadata" poster="${escapeHtml(video.coverUrl)}"><source src="${escapeHtml(video.playAddr)}"></video>`,
+            author: userInfo.nickname,
+            // A video id carries its creation time in the upper 32 bits
+            published: new Date(Number(BigInt(video.id) >> 32n) * 1000),
+            image: video.coverUrl,
+            // Only what the embed payload gives: no likes, comments or shares there, and `playCount`/`followerCount` only when present
+            social: {
+                platform: 'tiktok',
+                postId: String(video.id),
+                type: 'post',
+                createdAt: new Date(Number(BigInt(video.id) >> 32n) * 1000).toISOString(),
+                author: { id: userInfo.id === undefined ? undefined : String(userInfo.id), handle: video.authorUniqueId ?? userInfo.uniqueId, name: userInfo.nickname, followers: numberOf(userInfo.followerCount), verified: typeof userInfo.verified === 'boolean' ? userInfo.verified : undefined },
+                metrics: { views: numberOf(video.playCount) },
+                hashtags: hashtagsOf(video.desc),
+                mentions: mentionsOf(video.desc),
+            },
+});
+
+export const profileOf = (userInfo: any): Profile =>
+    compactProfile({
+        platform: 'tiktok',
+        id: userInfo?.id === undefined ? undefined : String(userInfo.id),
+        handle: userInfo?.uniqueId,
+        name: userInfo?.nickname,
+        followers: followersOf(userInfo?.followerCount),
+        verified: typeof userInfo?.verified === 'boolean' ? userInfo.verified : undefined,
+    });
+
+/** Public profile of a user (from the embed page, the same one the feed reads; cached with it). */
+export const getProfile = async (user: string): Promise<Profile> => profileOf((await loadEmbed(user)).profile.userInfo);
+
+const loadEmbed = async (user: string) => {
     const handle = user.startsWith('@') ? user : `@${user}`;
     if (!/^@[\w.]{1,64}$/.test(handle)) {
         throw badRequest('Invalid TikTok user, expected something like @linustech.');
@@ -59,21 +94,19 @@ export const getUserFeed = async (user: string): Promise<Feed> => {
         300
     );
 
-    const { userInfo, videoList } = profile;
+    return { handle, profile };
+};
+
+export const getUserFeed = async (user: string): Promise<Feed> => {
+    const {
+        profile: { userInfo, videoList },
+    } = await loadEmbed(user);
     return {
         title: `${userInfo.nickname} (@${userInfo.uniqueId}) | TikTok`,
         url: `${baseUrl}/@${userInfo.uniqueId}`,
         description: userInfo.signature,
         icon: userInfo.avatarThumbUrl,
-        items: videoList.map((video) => ({
-            url: `${baseUrl}/@${video.authorUniqueId}/video/${video.id}`,
-            title: video.desc,
-            contentHtml: `<video controls loop preload="metadata" poster="${escapeHtml(video.coverUrl)}"><source src="${escapeHtml(video.playAddr)}"></video>`,
-            author: userInfo.nickname,
-            // A video id carries its creation time in the upper 32 bits
-            published: new Date(Number(BigInt(video.id) >> 32n) * 1000),
-            image: video.coverUrl,
-        })),
+        items: videoList.map((video) => videoToItem(video, userInfo)),
     };
 };
 
