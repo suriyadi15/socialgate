@@ -413,6 +413,16 @@ export const proxyErrorMessage = (error: unknown, proxy: string | undefined): st
     return redact(reason ? `${message} (${reason})` : message, proxy);
 };
 
+/**
+ * Newer Bun releases hand back the bridge's answer to a refused CONNECT as an ordinary response instead of throwing.
+ * Turns it into the same error as before, so an https call never takes the proxy's 502 for the site's own answer.
+ */
+export const assertTunnelOpened = (url: string, response: Response, proxy: string | undefined): void => {
+    if (proxy && isSocksProxy(proxy) && url.startsWith('https:') && response.status === 502 && response.headers.has('x-socks-error')) {
+        throw Object.assign(new Error('Proxy refused to open a tunnel'), { code: 'ERR_PROXY_TUNNEL' });
+    }
+};
+
 /** Closes every bridge (tests and shutdown). */
 export const closeBridges = async (): Promise<void> => {
     for (const [key, pending] of [...bridges]) {

@@ -1,13 +1,14 @@
-// TikTok keyword and hashtag search through the web API the site itself calls. It answers a logged-in session without the
-// anti-bot signatures (X-Bogus and the like); this module never makes or fakes one: when TikTok asks for a check (captcha)
-// the call fails and says so. Needs TIKTOK_COOKIE of a real session. In practice TikTok answers with a captcha challenge
-// (header `bdturing-verify`, empty body) to an automated client after a few calls, also to a real Chrome that carries the same
-// cookies, so this route is experimental.
+// TikTok keyword and hashtag search, and video comments, through the web API the site itself calls. It answers a logged-in
+// session without the anti-bot signatures (X-Bogus and the like); this module never makes or fakes one: when TikTok asks for
+// a check (captcha) the call fails and says so. Needs TIKTOK_COOKIE of a real session. In practice TikTok answers with a
+// captcha challenge (header `bdturing-verify`, empty body) to an automated client after a few calls, also to a real Chrome
+// that carries the same cookies, so these routes are experimental.
 import { getEnv } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import { type Feed, hashtagsOf, type Item, mentionsOf, numberOf } from '../feed';
 import { escapeHtml } from '../html';
 import { request } from '../http';
+import { tiktokVideoIdOf } from './tiktok';
 
 const baseUrl = 'https://www.tiktok.com';
 const pageCount = 2;
@@ -154,4 +155,56 @@ export const getTagFeed = async (rawName: string): Promise<Feed> => {
     }
     const body = await callApi('/api/challenge/item_list/', params({ challengeID: String(id), count: '30', cursor: '0', from_page: 'hashtag' }));
     return { title: `#${name} - TikTok`, url: `${baseUrl}/tag/${encodeURIComponent(name)}`, items: itemsOf(body.itemList ?? []) };
+};
+
+/** A top-level comment as a reply to its video. Counts are the ones TikTok gives; a missing count stays out, never 0. */
+const commentToItem = (comment: any, videoId: string): Item | undefined => {
+    const id = typeof comment?.cid === 'string' && /^\d{1,25}$/.test(comment.cid) ? comment.cid : undefined;
+    const text: string = typeof comment?.text === 'string' ? comment.text : '';
+    if (!id || !text) {
+        return;
+    }
+    const handle = typeof comment?.user?.unique_id === 'string' ? comment.user.unique_id : undefined;
+    const created = typeof comment?.create_time === 'number' ? new Date(comment.create_time * 1000) : undefined;
+    // The fragment makes each comment a distinct item; TikTok has no public permalink for one comment
+    return {
+        url: `${baseUrl}/@${handle ?? '_'}/video/${videoId}#comment-${id}`,
+        title: text.split('\n')[0].slice(0, 120) || `Komentar ${id}`,
+        contentHtml: `<p>${escapeHtml(text)}</p>`,
+        author: comment.user?.nickname ?? handle ?? id,
+        published: created,
+        social: {
+            platform: 'tiktok',
+            postId: id,
+            type: 'reply',
+            createdAt: created?.toISOString(),
+            author: {
+                id: comment.user?.uid === undefined ? undefined : String(comment.user.uid),
+                handle,
+                name: comment.user?.nickname || undefined,
+                verified: typeof comment.user?.verified === 'boolean' ? comment.user.verified : undefined,
+            },
+            metrics: { likes: countOf(comment.digg_count), replies: countOf(comment.reply_comment_total) },
+            refs: { replyTo: { id: videoId } },
+            hashtags: hashtagsOf(text),
+            mentions: mentionsOf(text),
+        },
+    };
+};
+
+/** Top-level comments of one video (the first page, about 30). `rawId` is a video id or a tiktok.com URL. Experimental: TikTok
+ * challenges an automated client with a captcha after a few calls, and a challenge is reported, never solved. */
+export const getCommentsFeed = async (rawId: string): Promise<Feed> => {
+    const videoId = tiktokVideoIdOf(rawId);
+    const body = await callApi('/api/comment/list/', params({ aweme_id: videoId, cursor: '0', count: '30' }));
+    const seen = new Set<string>();
+    const items = (Array.isArray(body.comments) ? body.comments : []).flatMap((comment: any) => {
+        const item = commentToItem(comment, videoId);
+        if (!item || seen.has(item.social!.postId!)) {
+            return [];
+        }
+        seen.add(item.social!.postId!);
+        return [item];
+    });
+    return { title: `Komentar video ${videoId} - TikTok`, url: `${baseUrl}/@_/video/${videoId}`, items };
 };

@@ -126,7 +126,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 
 ### TikTok
 
-Reading a user and the live status needs no credential; search needs `TIKTOK_COOKIE` of a logged-in account.
+Reading a user and the live status needs no credential; search, hashtag and comments need `TIKTOK_COOKIE` of a logged-in account.
 
 | Route                     | Needs                | Returns                                                                  |
 | ------------------------- | -------------------- | ------------------------------------------------------------------------ |
@@ -134,8 +134,9 @@ Reading a user and the live status needs no credential; search needs `TIKTOK_COO
 | `/tiktok/live/:user`      | none                 | Whether the user is live; the status is part of the item id, so a change shows up as a new item |
 | `/tiktok/search/:keyword` | `TIKTOK_COOKIE`      | Videos for a keyword (two pages of about 12), with likes, comments, shares, views and the author's followers |
 | `/tiktok/tag/:name`       | `TIKTOK_COOKIE`      | Latest 30 videos of a hashtag (one word, with or without `#`) |
+| `/tiktok/comments/:id`   | `TIKTOK_COOKIE`      | Top-level comments of a video (first page, about 30; `:id` = video id or URL) |
 
-Search calls the site's own web API with the session cookie; no anti-bot signature is made or faked, and a verification request is an error (`503`). **Experimental:** after a few calls TikTok challenges an automated client with a captcha (empty body plus a `bdturing-verify` header), also a real Chrome that only carries the same cookies; this is reported as `503` and never solved. Poll rarely and expect gaps.
+Search, hashtag and comments call the site's own web API with the session cookie; no anti-bot signature is made or faked, and a verification request is an error (`503`). **Experimental:** after a few calls TikTok challenges an automated client with a captcha (empty body plus a `bdturing-verify` header), also a real Chrome that only carries the same cookies; this is reported as `503` and never solved. Poll rarely and expect gaps.
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localhost:3000/tiktok/live/@tiktok'

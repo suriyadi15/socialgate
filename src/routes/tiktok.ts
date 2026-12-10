@@ -1,5 +1,5 @@
 import { getLiveFeed, getUserFeed } from '../platforms/tiktok';
-import { getSearchFeed, getTagFeed } from '../platforms/tiktok-search';
+import { getCommentsFeed, getSearchFeed, getTagFeed } from '../platforms/tiktok-search';
 import type { Routes } from './types';
 
 export const tiktok: Routes = {
@@ -7,4 +7,5 @@ export const tiktok: Routes = {
     '/live/:user': ({ user }) => getLiveFeed(user),
     '/search/:keyword': ({ keyword }) => getSearchFeed(keyword),
     '/tag/:name': ({ name }) => getTagFeed(name),
+    '/comments/:id': ({ id }) => getCommentsFeed(id),
 };
