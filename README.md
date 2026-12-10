@@ -83,6 +83,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
 | `/instagram/stories/:user`     | `INSTAGRAM_COOKIE`                                  | Current stories of a user                 |
 | `/instagram/highlights/:user`  | `INSTAGRAM_COOKIE`                                  | Highlighted stories of a user             |
 | `/instagram/tags/:tag`         | `INSTAGRAM_COOKIE`                                  | Top posts of a hashtag, without the `#`   |
+| `/instagram/comments/:id`      | `INSTAGRAM_COOKIE`                                  | Newest top-level comments of a post (shortcode, media id or URL), as replies; about 15 |
 
 ```bash
 curl -H 'Authorization: Bearer replace-with-a-long-random-string' \
@@ -112,6 +113,7 @@ curl -H 'Authorization: Bearer replace-with-a-long-random-string' 'http://localh
 | `/facebook/group/:id`  | optional `FACEBOOK_COOKIE` (public groups; most need it)         | Posts of a group, `:id` is a number or a group name |
 | `/facebook/photos/:id` | optional `FACEBOOK_COOKIE`                                        | Photos of a page or profile          |
 | `/facebook/search/:keyword` | `FACEBOOK_COOKIE`                                          | Posts matching a keyword, newest first |
+| `/facebook/comments/:id`    | `FACEBOOK_COOKIE`                                          | Comments embedded in a post page (post link, percent-encoded): top-level, up to about 20, as replies |
 | `/facebook/reels/:id`  | optional `FACEBOOK_COOKIE`                                        | Reels of a page or profile           |
 
 One post is read with `/facebook/post/:id` and `/instagram/post/:id` (see Post details). A Facebook `:id` may be a percent-encoded link: `/<page>/posts/<id or pfbid>`, `permalink.php?story_fbid=&id=`, `story.php?story_fbid=&id=`, `watch?v=`, `/reel/<id>`, `/<page>/videos/<id>`, `photo?fbid=`, `/groups/<group>/posts|permalink/<id>`, `/share/p|r|v/<token>` and `fb.watch/<token>`. Any other host or link is `400` before anything is fetched, tracking parameters are dropped, and redirects are followed only while they stay on Facebook. A login wall is `503` (send the cookie).

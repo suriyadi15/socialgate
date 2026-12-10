@@ -495,6 +495,60 @@ export const getPostDetail = async (target: string): Promise<PostDetail> => {
     };
 };
 
+/** A top-level comment as a reply to its post. `postId` is the media id of the post (the key a reply points to). */
+export const commentItem = (comment: any, code: string, postId: string): Item | undefined => {
+    const id = comment?.pk === undefined ? undefined : String(comment.pk);
+    const text: string = typeof comment?.text === 'string' ? comment.text : '';
+    if (!id || !text) {
+        return;
+    }
+    const user = comment.user ?? {};
+    const created = parseDate(comment.created_at_utc ?? comment.created_at);
+    return {
+        url: `${baseUrl}/p/${code}/c/${id}/`,
+        title: text.split('\n')[0].slice(0, 120),
+        contentHtml: `<p>${textToHtml(text)}</p>`,
+        author: user.username,
+        published: created,
+        social: {
+            platform: 'instagram',
+            postId: id,
+            type: 'reply',
+            createdAt: created?.toISOString(),
+            author: { id: user.pk === undefined && user.id === undefined ? undefined : String(user.pk ?? user.id), handle: user.username, name: user.full_name || undefined, verified: typeof user.is_verified === 'boolean' ? user.is_verified : undefined },
+            metrics: { likes: numberOf(comment.comment_like_count), replies: numberOf(comment.child_comment_count) },
+            refs: { replyTo: { id: postId } },
+            hashtags: [...text.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1].toLowerCase()),
+            mentions: [...text.matchAll(/@([\w.]+)/g)].map((m) => m[1].toLowerCase()),
+        },
+    };
+};
+
+/** Newest top-level comments of a post (the first page the web app shows). Needs INSTAGRAM_COOKIE: the API refuses anonymous readers. */
+export const getCommentsFeed = async (target: string): Promise<Feed> => {
+    const code = instagramCodeOf(target);
+    const mediaId = shortcodeToId(code);
+    const cookie = requireCookie('comments');
+    const jar = await cookieJarOf(cookie);
+    const page = await loadPage(`${baseUrl}/p/${code}/`, jar);
+    if (page.url.includes('/accounts/login/') || !(await checkLogin(jar))) {
+        throw refusedCookie(cookie);
+    }
+    const response = await request(`${baseUrl}/api/v1/media/${mediaId}/comments/?can_support_threading=true&permalink_enabled=false`, { headers: await apiHeaders(jar) });
+    if (response.status === 404) {
+        throw notFound(`Instagram post ${code} not found.`);
+    }
+    if (!response.ok) {
+        throw new HttpError(response.status === 429 ? 429 : 502, `Instagram answered ${response.status} for the comments of ${code}.`);
+    }
+    const body = (await response.json()) as { comments?: unknown[]; comments_disabled?: boolean };
+    return {
+        title: `Comments of ${code} - Instagram`,
+        url: `${baseUrl}/p/${code}/`,
+        items: (Array.isArray(body.comments) ? body.comments : []).flatMap((comment) => commentItem(comment, code, String(mediaId)) ?? []),
+    };
+};
+
 /** Is INSTAGRAM_COOKIE still a logged-in session? A rotated cookie jar goes back to the caller (X-Gate-Session). */
 export const getInstagramSession = async () => {
     const cookie = requireCookie('sessions');
