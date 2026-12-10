@@ -26,13 +26,13 @@ const ID2 = '7716402834593385735';
 const ID3 = '7716402834593385736';
 const json = (item: object) => (toJsonFeed({ title: 't', url: 'u', items: [item as never] }).items[0] as any);
 
-const serve = (answers: Array<{ match: string; body: unknown; status?: number }>) => {
+const serve = (answers: Array<{ match: string; body: unknown; status?: number; headers?: Record<string, string> }>) => {
     const seen: URL[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL) => {
         const url = new URL(input.toString());
         seen.push(url);
         const answer = answers.find((a) => url.pathname.includes(a.match));
-        return new Response(JSON.stringify(answer ? answer.body : {}), { status: answer?.status ?? 200, headers: { 'content-type': 'application/json' } });
+        return new Response(JSON.stringify(answer ? answer.body : {}), { status: answer?.status ?? 200, headers: { 'content-type': 'application/json', ...answer?.headers } });
     }) as unknown as typeof fetch;
     return seen;
 };
@@ -111,7 +111,12 @@ describe('tiktok search', () => {
         await expect(withCookie(() => getSearchFeed('banjir'))).rejects.toMatchObject({ status: 502 });
         serve([{ match: 'search', body: {}, status: 429 }]);
         await expect(withCookie(() => getSearchFeed('banjir'))).rejects.toMatchObject({ status: 429 });
-        serve([{ match: 'search', body: null }]); // jawaban kosong: sesi dibatasi, bukan TypeError
+        // captcha: badan kosong dan tantangan di header (kejadian nyata); dilaporkan sebagai perlu verifikasi, tidak diakali
+        serve([{ match: 'search', body: null, headers: { 'bdturing-verify': '{"code":"10000","type":"verify","subtype":"whirl"}' } }]);
+        await expect(withCookie(() => getSearchFeed('banjir'))).rejects.toMatchObject({ status: 503 });
+        serve([{ match: 'challenge/detail', body: {}, headers: { 'x-vc-bdturing-parameters': '{"code":"10000"}' } }]);
+        await expect(withCookie(() => getTagFeed('banjir'))).rejects.toThrow(/verification/);
+        serve([{ match: 'search', body: null }]); // jawaban kosong tanpa header: bukan TypeError, dilaporkan 429
         await expect(withCookie(() => getSearchFeed('banjir'))).rejects.toMatchObject({ status: 429 });
     });
 

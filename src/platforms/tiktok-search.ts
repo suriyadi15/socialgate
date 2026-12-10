@@ -1,6 +1,8 @@
 // TikTok keyword and hashtag search through the web API the site itself calls. It answers a logged-in session without the
 // anti-bot signatures (X-Bogus and the like); this module never makes or fakes one: when TikTok asks for a check (captcha)
-// the call fails and says so. Needs TIKTOK_COOKIE of a real session.
+// the call fails and says so. Needs TIKTOK_COOKIE of a real session. In practice TikTok answers with a captcha challenge
+// (header `bdturing-verify`, empty body) to an automated client after a few calls, also to a real Chrome that carries the same
+// cookies, so this route is experimental.
 import { getEnv } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import { type Feed, hashtagsOf, type Item, mentionsOf, numberOf } from '../feed';
@@ -42,10 +44,14 @@ const callApi = async (path: string, query: URLSearchParams): Promise<any> => {
     if (response.status === 429) {
         throw new HttpError(429, 'TikTok is rate limiting this session.');
     }
+    // A verification challenge (captcha) answers 200 with an empty body and the challenge in a header
+    if (response.headers.get('bdturing-verify') || response.headers.get('x-vc-bdturing-parameters')) {
+        throw needsCredential('TikTok asked this session for a verification (captcha). Pass it by opening TikTok in a browser with this account; this service never solves or bypasses it.');
+    }
     const body: any = await response.json().catch(() => undefined);
     if (!response.ok || body === undefined || body === null || typeof body !== 'object') {
-        // An empty answer (`null`) is what TikTok gives a session it is throttling or does not trust right now
-        throw new HttpError(response.status === 200 ? 429 : 502, `TikTok answered ${response.status} without usable JSON${response.status === 200 ? ' (empty answer: the session is probably throttled, retry later)' : ''}.`);
+        // An empty answer without a verification header: rate limiting or a client TikTok does not trust right now
+        throw new HttpError(response.status === 200 ? 429 : 502, `TikTok answered ${response.status} without usable JSON${response.status === 200 ? ' (empty answer, retry later)' : ''}.`);
     }
     if (body.verify_event || body.verifyEvent || /verify|captcha/i.test(String(body.status_msg ?? body.statusMsg ?? ''))) {
         throw needsCredential('TikTok asked this session for a verification (captcha); open TikTok with the account and pass it, nothing is bypassed here.');
