@@ -2,6 +2,8 @@
  * The browser of every feature of the gateway that needs one: today the password logins (X, Instagram, Facebook,
  * Threads). Every browser use goes through `launchPage`, so they all share the same rules:
  *
+ * - Posting to TikTok is the one exception: it runs a plain, unmodified Chromium (`platforms/tiktok-post.ts`) and
+ *   only shares the profile folders and the pool.
  * - CloakBrowser (a stealth Chromium driven through Playwright). Its binary is downloaded on the first launch, which
  *   needs a license key (`CLOAKBROWSER_LICENSE_KEY`, free ones exist); `CLOAKBROWSER_BINARY_PATH` names a local
  *   binary instead.
@@ -328,7 +330,7 @@ const wrap = (context: BrowserContext, page: Page, close: () => Promise<void>): 
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Headed when a display is there (x.com refuses headless browsers with 403); BROWSER_HEADED=1/0 forces it. */
-const isHeaded = (): boolean =>
+export const isHeaded = (): boolean =>
     process.env.BROWSER_HEADED ? process.env.BROWSER_HEADED === '1' : Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
 
 export const launchCloak: BrowserLauncher = async ({ proxy }) => {
@@ -407,8 +409,8 @@ const releaser = (): (() => void) => {
     };
 };
 
-/** Takes a pool slot, waiting up to BROWSER_POOL_WAIT seconds for one. */
-const acquire = async (): Promise<() => void> => {
+/** Takes a pool slot, waiting up to BROWSER_POOL_WAIT seconds for one. Call the returned function to free it. */
+export const acquireBrowserSlot = async (): Promise<() => void> => {
     if (active < poolSize() && waiting.length === 0) {
         active++;
         return releaser();
@@ -445,7 +447,7 @@ export const setBrowserLauncher = (next: BrowserLauncher): void => {
 
 /** Opens a browser page through the pool: the page's close() frees the slot (a failed launch frees it at once). */
 export const launchPage = async (options: BrowserOptions): Promise<BrowserPage> => {
-    const release = await acquire();
+    const release = await acquireBrowserSlot();
     let page: BrowserPage;
     try {
         page = await launcher(options);

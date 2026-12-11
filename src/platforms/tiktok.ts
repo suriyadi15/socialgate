@@ -187,7 +187,15 @@ export const getTiktokSession = async () => {
     const body: any = await response.json().catch(() => undefined);
     const id = body?.data?.user_id_str ?? body?.data?.user_id;
     if (!id) {
-        throw needsCredential('TikTok did not accept TIKTOK_COOKIE, it is expired or blocked.');
+        // TikTok says so itself for a signed-out cookie. Anything else (a block page, a rate limit) proves nothing
+        // about the session: it must not be reported as dead.
+        if (body?.data?.name === 'session_expired' || body?.data?.error_code === 13) {
+            throw needsCredential('TikTok did not accept TIKTOK_COOKIE, it is expired or blocked.');
+        }
+        if (response.status === 429) {
+            throw new HttpError(429, 'TikTok is rate limiting the session check, try again later.');
+        }
+        throw new HttpError(502, `TikTok did not answer the session check (HTTP ${response.status}), the session was not verified.`);
     }
     return { account: { id: String(id), username: body.data.username as string | undefined } };
 };

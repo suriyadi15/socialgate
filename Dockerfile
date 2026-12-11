@@ -8,8 +8,9 @@ WORKDIR /app
 # Every browser feature (src/browser.ts) drives CloakBrowser, headed on the Xvfb display below: x.com refuses headless
 # browsers with 403. Only its system libraries are installed here: the binary itself may not be redistributed, so it is
 # downloaded on the first launch with the CLOAKBROWSER_LICENSE_KEY of whoever runs the container.
-ENV NODE_ENV=production PORT=3000 CLOAKBROWSER_CACHE_DIR=/home/bun/.cloakbrowser
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates xvfb xauth \
+ENV NODE_ENV=production PORT=3000 CLOAKBROWSER_CACHE_DIR=/home/bun/.cloakbrowser TIKTOK_CHROMIUM_PATH=/usr/bin/chromium
+# Posting to TikTok uses the plain Debian Chromium (src/platforms/tiktok-post.ts), never CloakBrowser
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates xvfb xauth chromium \
     fonts-liberation fonts-noto-color-emoji fonts-freefont-ttf fonts-unifont fonts-ipafont-gothic fonts-wqy-zenhei \
     fonts-tlwg-loma-otf \
     libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libfontconfig1 \

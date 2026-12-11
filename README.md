@@ -27,6 +27,7 @@ Image tags on `ghcr.io/suriyadi15/socialgate` (linux/amd64 and linux/arm64): `la
 | `CLOAKBROWSER_LICENSE_KEY` | | Key for [CloakBrowser](https://github.com/CloakHQ/CloakBrowser), needed by the browser features. A free one: `bunx cloakbrowser login` |
 | `CLOAKBROWSER_CACHE_DIR` | `~/.cloakbrowser` | Where the CloakBrowser binary (~200 MB) is downloaded on the first launch |
 | `CLOAKBROWSER_BINARY_PATH` | | Local browser binary to run instead of the downloaded one |
+| `TIKTOK_CHROMIUM_PATH` | `/usr/bin/chromium` | Plain Chromium for `POST /tiktok/post`, never CloakBrowser. Shares `BROWSER_POOL`; allow about 1 GB of memory and a large `/dev/shm` |
 
 The credential keys below and `PROXY_URI` may also be set as process env, they are the defaults for requests that bring none.
 
@@ -262,7 +263,7 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
 | Threads | `POST /threads/post` (text, image, video) | same route with `replyTo` | `DELETE /threads/post/:id` | `GET /threads/session` | `POST /threads/login` |
 | Facebook | `POST /facebook/post` (text, images, video) | same route with `replyTo` | `DELETE /facebook/post/:id` | `GET /facebook/session` | `POST /facebook/login` |
 | Instagram | `POST /instagram/post` (photo, carousel, reel) | same route with `replyTo` | `DELETE /instagram/post/:id` | `GET /instagram/session` | `POST /instagram/login` |
-| TikTok | not supported | not supported | not supported | `GET /tiktok/session` | not supported |
+| TikTok | `POST /tiktok/post` (one video) | not supported | not supported | `GET /tiktok/session` | not supported |
 
 Reporting a post or an account: see [Report](#report) (X, Instagram, Facebook and Threads).
 
@@ -388,7 +389,17 @@ Error codes of X are mapped to the statuses above (duplicate 409, suspended or l
 
 ### TikTok
 
-Only `GET /tiktok/session` (`TIKTOK_COOKIE`). There is no write route: the comment call needs request signatures (`X-Bogus`, `msToken`) produced by the page's anti-bot SDK, which the gateway cannot reproduce reliably.
+`POST /tiktok/post` with `TIKTOK_COOKIE` (needs `sessionid`) posts one video: `{"text": "caption", "media": [{"url": "...", "type": "video/mp4"}], "audience": "public" | "friends" | "only_me"}`. The answer is `{"id", "posted": true}`; `id` is `null` when TikTok accepted the post but its id could not be read.
+
+Unlike the other platforms this drives TikTok Studio's upload page in a **plain Chromium** (`TIKTOK_CHROMIUM_PATH`, `/usr/bin/chromium` in the Docker image), openly: not CloakBrowser, no stealth, no changed user agent or fingerprint, no signature made or faked, no solver (`navigator.webdriver` stays `true`). A captcha, a verification or the login page stops the call. The account's `PROXY_URI` is used; a SOCKS proxy with a password is refused, because Chromium cannot use one.
+
+| Answer | Meaning |
+| --- | --- |
+| `503` | The session is dead (login page, or `GET /tiktok/session` says so). Nothing was posted |
+| `422` | Nothing was posted: captcha or verification, upload failed, the audience or caption could not be set, TikTok warned that the content may be restricted |
+| `502` | The Post button was pressed and the outcome is unknown: the video **may** be online. Check before repeating |
+
+The call takes minutes (upload and processing), so give it a long timeout (ten minutes). Comments are not supported: the call behind them needs request signatures made by the page's anti-bot SDK. Automating the upload page is not an official TikTok API: the account can be limited, and the page can change and break the route.
 
 ### How the writes work, and what can break
 
@@ -396,7 +407,7 @@ Threads, Instagram and Facebook are written with the same calls the logged-in we
 
 - The persisted query ids (`doc_id`) and some field names are fixed in `src/platforms/{threads,instagram,facebook}-post.ts`. They change when a platform ships a new web build. A call that starts answering `502` or `field_exception` usually needs its request re-captured from the Network tab of a logged-in browser and the constant updated.
 - Automation can get an account restricted or locked. Use a test account first, post at a human pace, and expect `422` and `503` to appear.
-- Not supported yet: Instagram stories, GIFs, Threads carousels, Facebook pages and groups, TikTok.
+- Not supported yet: Instagram stories, GIFs, Threads carousels, Facebook pages and groups, TikTok comments.
 - What is verified, each replayed live from a logged-in browser against a real account: Threads (text, image, video, reply, delete), Facebook (text, photo, comment, delete), Instagram (photo, carousel, reel with cover, comment, delete). Not replayed: Facebook video (the web app accepts it, but replaying the byte upload from outside the app was refused with `NotAuthorizedError`, so expect it to need more work), Facebook multi-photo posts, Facebook `audience` values other than `only_me`, Instagram reels without a cover, and everything through the gateway with a real cookie.
 
 ## Credentials and example values

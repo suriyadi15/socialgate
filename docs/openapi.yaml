@@ -535,10 +535,38 @@ paths:
       responses:
         '200': { $ref: '#/components/responses/Session' }
         default: { $ref: '#/components/responses/Error' }
+  /tiktok/post:
+    post:
+      tags: [TikTok]
+      summary: Post one video
+      description: |
+        Credential `TIKTOK_COOKIE` with `sessionid`. Drives TikTok Studio in a plain Chromium; a captcha or
+        verification stops the call. Takes minutes. `503` = session dead, `422` = nothing was posted,
+        `502` = the Post button was pressed and the outcome is unknown. `audience` defaults to `public`.
+      parameters: [{ $ref: '#/components/parameters/GateConfig' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TiktokInput' }
+            examples:
+              private: { value: { text: caption, audience: only_me, media: [{ url: 'https://example.com/a.mp4', type: video/mp4 }] } }
+      responses:
+        '200':
+          description: Posted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [posted]
+                properties:
+                  id: { type: string, nullable: true, description: Video id, null when it could not be read }
+                  posted: { type: boolean }
+        default: { $ref: '#/components/responses/Error' }
   /tiktok/session:
     get:
       tags: [Session]
-      summary: Is the TikTok credential alive (TikTok has no write route)
+      summary: Is the TikTok credential alive
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
       responses:
         '200': { $ref: '#/components/responses/Session' }
@@ -659,6 +687,22 @@ components:
           maxItems: 10
           description: One image (feed photo), 2 to 10 images (carousel), or one video optionally followed by one image as cover (reel)
           items: { $ref: '#/components/schemas/Media' }
+    TiktokInput:
+      type: object
+      required: [media]
+      properties:
+        text: { type: string, maxLength: 2200 }
+        audience: { type: string, enum: [public, friends, only_me] }
+        media:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            type: object
+            properties:
+              url: { type: string }
+              data: { type: string, description: Base64, with "type" }
+              type: { type: string }
     Posted:
       type: object
       required: [id, url]
