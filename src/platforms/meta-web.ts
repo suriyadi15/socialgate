@@ -56,6 +56,13 @@ export const openMeta = async (site: MetaSite, cookie: string): Promise<MetaToke
     const next = mergeCookies(cookie, response.headers.getSetCookie());
     const { lsd, dtsg, actor, rev, hsi } = tokensFromHtml(html);
     const csrf = cookieValue(next, 'csrftoken') ?? /"csrf_token":"([A-Za-z0-9]+)"/.exec(html)?.[1];
+    // The signed-out facebook.com page also has an lsd token; it has no fb_dtsg and says user 0
+    if (site.cookieName === 'FACEBOOK_COOKIE' && !dtsg) {
+        if (/"USER_ID":"0"/.test(html)) {
+            throw needsCredential(`${site.label} served the signed-out page: ${site.cookieName} is expired, blocked or refused from this proxy.`);
+        }
+        throw new HttpError(502, `${site.label} page changed: fb_dtsg not found.`);
+    }
     if (!lsd) {
         throw new HttpError(502, `${site.label} page changed: lsd token not found.`);
     }
@@ -80,6 +87,13 @@ export const metaHeaders = (site: MetaSite, t: MetaTokens, extra: Record<string,
     cookie: t.cookie,
     ...extra,
 });
+
+/** Envelope `{"error":1357001}` ("Log in to continue", HTTP 200): the request was not signed in, so nothing ran. */
+export const assertSignedIn = (site: MetaSite, body: any): void => {
+    if (body?.error === 1357001) {
+        throw needsCredential(`${site.label} says the request is not signed in (error 1357001): ${site.cookieName} is expired, blocked or refused from this proxy.`);
+    }
+};
 
 /** Mutation GraphQL web (satu kali kirim, tanpa retry: pengulangan bisa menggandakan). */
 export const metaMutation = async (site: MetaSite, t: MetaTokens, name: string, docId: string, variables: unknown, path = '/api/graphql', form: Record<string, string> = {}): Promise<any> => {
@@ -111,6 +125,7 @@ export const metaMutation = async (site: MetaSite, t: MetaTokens, name: string, 
     } catch {
         throw diagnosed(new HttpError(502, `${site.label} returned an unreadable answer.`), response, text, secrets);
     }
+    assertSignedIn(site, body);
     return { status: response.status, body };
 };
 
