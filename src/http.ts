@@ -49,6 +49,8 @@ export type FetchOptions = {
     timeout?: number;
     retries?: number;
     redirect?: 'follow' | 'manual';
+    /** Go out without PROXY_URI. Only for the operator's own hosts (media), never for a platform. */
+    direct?: boolean;
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -71,20 +73,22 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
     }
     // Callers that write (posting) pass retries: 0, a repeated POST could publish twice
     const retries = options.retries ?? 2;
+    const method = options.method ?? (body === undefined ? 'GET' : 'POST');
+    const proxy = options.direct ? undefined : getEnv('PROXY_URI');
     let lastError: unknown;
     for (let attempt = 0; attempt <= retries; attempt++) {
         try {
             // eslint-disable-next-line no-await-in-loop
             const response = await fetch(url, {
-                method: options.method ?? (body === undefined ? 'GET' : 'POST'),
+                method,
                 headers,
                 body: body as BodyInit | undefined,
                 redirect: options.redirect ?? 'follow',
                 signal: AbortSignal.timeout((options.timeout ?? 30) * 1000),
                 // Bun's own option, undici dispatchers are ignored by Bun; a SOCKS proxy goes through the local bridge
-                proxy: await fetchProxy(getEnv('PROXY_URI')),
+                proxy: await fetchProxy(proxy),
             } as RequestInit);
-            assertTunnelOpened(url, response, getEnv('PROXY_URI'));
+            assertTunnelOpened(url, response, proxy);
             if (response.status >= 500 && attempt < retries) {
                 lastError = new Error(`${response.status} from ${new URL(url).host}`);
                 // eslint-disable-next-line no-await-in-loop
@@ -100,7 +104,10 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
             }
         }
     }
-    throw new HttpError(502, `Request to ${new URL(url).host} failed: ${proxyErrorMessage(lastError, getEnv('PROXY_URI'))}`);
+    const failed = new HttpError(502, `Request to ${new URL(url).host} failed: ${proxyErrorMessage(lastError, proxy)}`);
+    // With one attempt, a refused tunnel proves nothing reached the destination
+    failed.notSent = retries === 0 && method !== 'GET' && (lastError as { code?: string })?.code === 'ERR_PROXY_TUNNEL';
+    throw failed;
 };
 
 /**

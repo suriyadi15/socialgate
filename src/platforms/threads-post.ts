@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential } from '../errors';
 import { request } from '../http';
+import { beforeCreate, diagnosed, secretsOf } from '../publish';
 import { imageSize } from './image-size';
 import { mp4Info } from './mp4-info';
 import { shortcodeToId } from './shortcode';
@@ -159,6 +160,16 @@ export const ruploadParams = (kind: 'image' | 'video', uploadId: string, dims: {
     upload_media_width: dims.width,
 });
 
+const threadsSecrets = (t: { cookie: string; csrf: string; lsd: string; dtsg?: string }) => secretsOf(t.cookie, t.lsd, t.dtsg, t.csrf);
+
+const parseAnswer = (text: string): any => {
+    try {
+        return JSON.parse(text.replace(/^for \(;;\);/, '')) ?? {};
+    } catch {
+        return {};
+    }
+};
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Tokens = Awaited<ReturnType<typeof webTokens>>;
@@ -205,9 +216,10 @@ const uploadMedia = async (tokens: Tokens, media: { bytes: Uint8Array; type: str
         },
         body: media.bytes,
     });
-    const body: any = await response.json().catch(() => ({}));
+    const answer = await response.text();
+    const body = parseAnswer(answer);
     if (!response.ok || body.status !== 'ok') {
-        throw mapThreadsError(response.status, body);
+        throw diagnosed(mapThreadsError(response.status, body), response, answer, threadsSecrets(tokens));
     }
     return uploadId;
 };
@@ -218,12 +230,13 @@ const configure = async (tokens: Tokens, path: string, form: () => URLSearchPara
         // eslint-disable-next-line no-await-in-loop
         const response = await request(`${base}${path}`, { method: 'POST', mode: 'xhr', retries: 0, headers: headersOf(tokens), body: form() });
         // eslint-disable-next-line no-await-in-loop
-        const body: any = await response.json().catch(() => ({}));
+        const answer = await response.text();
+        const body = parseAnswer(answer);
         if (response.ok && body.status === 'ok') {
             return body;
         }
         if (!(video && response.status === 400 && /not found|transcode/i.test(String(body?.message ?? '')))) {
-            throw mapThreadsError(response.status, body);
+            throw diagnosed(mapThreadsError(response.status, body), response, answer, threadsSecrets(tokens));
         }
         // eslint-disable-next-line no-await-in-loop
         await sleep(3000);
@@ -242,14 +255,14 @@ export const postThreads = async (input: PostInput) => {
     if (media.length > 1) {
         throw badRequest('Send one image or one video; carousels are not supported yet.');
     }
-    const loaded = media.length === 1 ? await loadMedia(media[0]) : undefined;
+    const loaded = media.length === 1 ? await beforeCreate('Threads', () => loadMedia(media[0])) : undefined;
     if (loaded?.category === 'tweet_gif') {
         throw badRequest('GIF is not supported for Threads posts yet.');
     }
     const cookie = requireCookie();
-    const tokens = await webTokens(cookie);
+    const tokens = await beforeCreate('Threads', () => webTokens(cookie));
     const session = randomUUID().slice(0, 6);
-    const uploadId = loaded ? await uploadMedia(tokens, loaded, session) : String(Date.now());
+    const uploadId = loaded ? await beforeCreate('Threads', () => uploadMedia(tokens, loaded, session)) : String(Date.now());
     const body = await configure(tokens, loaded ? '/api/v1/media/configure_text_post_app_feed/' : '/api/v1/media/configure_text_only_post/', () => buildThreadsForm(input, uploadId, loaded ? session : randomUUID().slice(0, 6), !!loaded), loaded?.category === 'tweet_video');
     const created = body.media ?? {};
     const code = created.code as string | undefined;

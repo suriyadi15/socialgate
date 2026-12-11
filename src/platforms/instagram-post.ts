@@ -7,6 +7,7 @@ import { request } from '../http';
 import { imageSize } from './image-size';
 import { mp4Info } from './mp4-info';
 import { jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
+import { beforeCreate, diagnosed, secretsOf } from '../publish';
 import { shortcodeToId } from './shortcode';
 import { loadMedia, type MediaInput } from './twitter-post';
 
@@ -117,6 +118,8 @@ export const buildClipsForm = (uploadId: string, caption: string, t: Partial<Pic
 
 const webSessionId = () => [0, 0, 0].map(() => randomUUID().slice(0, 6)).join(':');
 
+const igSecrets = (t: MetaTokens) => secretsOf(t.cookie, t.lsd, t.dtsg, t.csrf);
+
 const parseLoose = (text: string): any => {
     try {
         return JSON.parse(text.replace(/^for \(;;\);/, ''));
@@ -146,16 +149,17 @@ const uploadPhoto = async (tokens: MetaTokens, media: { bytes: Uint8Array; type:
         headers: { ...ruploadHeaders(uploadId, media.bytes.length, media.type, photoRuploadParams(uploadId, dims, 1, sidecar), tokens.rev, session), origin: instagramSite.base, referer: `${instagramSite.base}/`, cookie: tokens.cookie },
         body: media.bytes,
     });
-    const upBody = parseLoose(await up.text());
+    const answer = await up.text();
+    const upBody = parseLoose(answer);
     if (!up.ok || upBody?.status !== 'ok') {
-        throw mapMetaError(instagramSite, up.status, String(upBody?.message ?? upBody?.debug_info?.message ?? 'photo upload failed'));
+        throw diagnosed(mapMetaError(instagramSite, up.status, String(upBody?.message ?? upBody?.debug_info?.message ?? 'photo upload failed')), up, answer, igSecrets(tokens));
     }
     return uploadId;
 };
 
 const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Uint8Array; type: string }) => {
     const session = webSessionId();
-    const uploadId = await uploadPhoto(tokens, media, session, false, 0);
+    const uploadId = await beforeCreate('Instagram', () => uploadPhoto(tokens, media, session, false, 0));
     const response = await request(`${instagramSite.base}/api/v1/media/configure/`, {
         method: 'POST',
         mode: 'xhr',
@@ -164,10 +168,11 @@ const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Ui
         headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
         body: buildConfigureForm(uploadId, caption, tokens),
     });
-    const body = parseLoose(await response.text());
+    const answer = await response.text();
+    const body = parseLoose(answer);
     const mediaOut = body?.media;
     if (!response.ok || !mediaOut?.id) {
-        throw mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'configure failed'));
+        throw diagnosed(mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'configure failed')), response, answer, igSecrets(tokens));
     }
     return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
 };
@@ -191,7 +196,7 @@ const postCarousel = async (tokens: MetaTokens, caption: string, items: Array<{ 
     const uploadIds: string[] = [];
     for (const [index, item] of items.entries()) {
         // eslint-disable-next-line no-await-in-loop
-        uploadIds.push(await uploadPhoto(tokens, item, session, true, index));
+        uploadIds.push(await beforeCreate('Instagram', () => uploadPhoto(tokens, item, session, true, index)));
     }
     const response = await request(`${instagramSite.base}/api/v1/media/configure_sidecar/`, {
         method: 'POST',
@@ -201,10 +206,11 @@ const postCarousel = async (tokens: MetaTokens, caption: string, items: Array<{ 
         headers: metaHeaders(instagramSite, tokens, { 'content-type': 'application/json', 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
         body: buildSidecarBody(uploadIds, caption, tokens, String(Date.now())),
     });
-    const body = parseLoose(await response.text());
+    const answer = await response.text();
+    const body = parseLoose(answer);
     const mediaOut = body?.media;
     if (!response.ok || !mediaOut?.id) {
-        throw mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'carousel configure failed'));
+        throw diagnosed(mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'carousel configure failed')), response, answer, igSecrets(tokens));
     }
     return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
 };
@@ -218,9 +224,10 @@ const ruploadTo = async (url: string, tokens: MetaTokens, headers: Record<string
         headers: { ...headers, origin: instagramSite.base, referer: `${instagramSite.base}/`, cookie: tokens.cookie },
         body,
     });
-    const parsed = parseLoose(await response.text());
+    const answer = await response.text();
+    const parsed = parseLoose(answer);
     if (!response.ok || parsed?.status !== 'ok') {
-        throw mapMetaError(instagramSite, response.status, String(parsed?.message ?? parsed?.debug_info?.message ?? `${what} upload failed`));
+        throw diagnosed(mapMetaError(instagramSite, response.status, String(parsed?.message ?? parsed?.debug_info?.message ?? `${what} upload failed`)), response, answer, igSecrets(tokens));
     }
 };
 
@@ -234,13 +241,13 @@ const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uin
     }
     const uploadId = String(Date.now());
     const session = webSessionId();
-    await ruploadTo(`https://i.instagram.com/rupload_igvideo/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, video.bytes.length, video.type, reelRuploadParams(uploadId, info), tokens.rev, session), video.bytes, 'video');
+    await beforeCreate('Instagram', () => ruploadTo(`https://i.instagram.com/rupload_igvideo/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, video.bytes.length, video.type, reelRuploadParams(uploadId, info), tokens.rev, session), video.bytes, 'video'));
     if (cover) {
         const dims = imageSize(cover.bytes);
         if (!dims || !['image/jpeg', 'image/png'].includes(cover.type)) {
             throw badRequest('The reel cover must be a JPEG or PNG image.');
         }
-        await ruploadTo(`https://i.instagram.com/rupload_igphoto/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, cover.bytes.length, cover.type, photoRuploadParams(uploadId, dims, 2), tokens.rev, session), cover.bytes, 'cover');
+        await beforeCreate('Instagram', () => ruploadTo(`https://i.instagram.com/rupload_igphoto/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, cover.bytes.length, cover.type, photoRuploadParams(uploadId, dims, 2), tokens.rev, session), cover.bytes, 'cover'));
     }
     for (let attempt = 0; attempt < 30; attempt++) {
         // eslint-disable-next-line no-await-in-loop
@@ -251,15 +258,21 @@ const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uin
             timeout: 60,
             headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-ig-d': 'www', 'x-fb-qpl-active-flows': '379199405', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
             body: buildClipsForm(uploadId, caption, tokens),
+        }).catch((error: unknown) => {
+            if (attempt > 0 && error instanceof HttpError) {
+                error.notSent = false;
+            }
+            throw error;
         });
         // eslint-disable-next-line no-await-in-loop
-        const body = parseLoose(await response.text());
+        const answer = await response.text();
+        const body = parseLoose(answer);
         const media = body?.payload?.media ?? body?.media;
         if (media?.id) {
             return { id: String(media.id), url: `${instagramSite.base}/reel/${media.code}/` };
         }
         if (body?.payload?.statusCode !== 202) {
-            throw mapMetaError(instagramSite, response.status, String(body?.message ?? body?.payload?.message ?? 'reel configure failed'));
+            throw diagnosed(mapMetaError(instagramSite, response.status, String(body?.message ?? body?.payload?.message ?? 'reel configure failed')), response, answer, igSecrets(tokens));
         }
         // eslint-disable-next-line no-await-in-loop
         await sleep(pollMs);
@@ -278,11 +291,14 @@ export const postInstagram = async (input: InstagramPostInput) => {
     if (media.length === 0) {
         throw badRequest('An Instagram post needs "media": one image, 2 to 10 images (carousel), or one video (reel) with an optional image cover.');
     }
-    const loaded = [];
-    for (const item of media) {
-        // eslint-disable-next-line no-await-in-loop
-        loaded.push(await loadMedia(item));
-    }
+    const loaded = await beforeCreate('Instagram', async () => {
+        const items = [];
+        for (const item of media) {
+            // eslint-disable-next-line no-await-in-loop
+            items.push(await loadMedia(item));
+        }
+        return items;
+    });
     const videos = loaded.filter((m) => m.category === 'tweet_video');
     if (videos.length > 1 || (videos.length === 1 && (loaded.length > 2 || (loaded.length === 2 && loaded[0].category !== 'tweet_video')))) {
         throw badRequest('Send one video first, optionally followed by one image as its cover.');
@@ -290,7 +306,7 @@ export const postInstagram = async (input: InstagramPostInput) => {
     if (videos.length === 0 && loaded.length > 10) {
         throw badRequest('A carousel holds at most 10 images.');
     }
-    const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
+    const tokens = await beforeCreate('Instagram', () => openMeta(instagramSite, requireMetaCookie(instagramSite)));
     if (videos.length === 1) {
         return postReel(tokens, input.text, loaded[0], loaded[1]);
     }
@@ -302,7 +318,7 @@ const commentInstagram = async (input: InstagramPostInput & { replyTo: string })
         throw badRequest('An Instagram comment needs "text".');
     }
     const mediaId = instagramMediaId(input.replyTo);
-    const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
+    const tokens = await beforeCreate('Instagram', () => openMeta(instagramSite, requireMetaCookie(instagramSite)));
     const { status, body } = await metaMutation(instagramSite, tokens, 'PolarisPostCommentInputRevampedMutation', commentDocId, buildCommentVariables(mediaId, input.text));
     const created = body?.data?.xig_comment_create;
     const pk = created?.comment?.pk as string | undefined;

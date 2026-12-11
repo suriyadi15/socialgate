@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { badRequest, HttpError } from '../errors';
 import { request } from '../http';
+import { beforeCreate, describeAnswer, secretsOf } from '../publish';
 import { jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
 import { loadMedia, type MediaInput } from './twitter-post';
 
@@ -196,16 +197,31 @@ export const canonicalStoryId = (actor: string, storyId: string): string => {
     return pid ? Buffer.from(`S:_I${actor}:${pid}:${pid}`).toString('base64') : storyId;
 };
 
-const formFields = (actor: string, t: MetaTokens) => ({ av: actor, __user: actor, __a: '1', ...(t.dtsg && { fb_dtsg: t.dtsg }), lsd: t.lsd, dpr: '1' });
+/** Field yang dikirim web app Comet pada query upload: sama dengan mutation, ditambah token halaman. */
+const uploadFields = (actor: string, t: MetaTokens) => ({ ...webForm(actor, t), ...(t.dtsg && { fb_dtsg: t.dtsg, jazoest: jazoestOf(t.dtsg) }), lsd: t.lsd });
+
+const fbSecrets = (actor: string, t: MetaTokens) => secretsOf(t.cookie, actor, t.lsd, t.dtsg, t.csrf);
 
 const withoutContentType = (headers: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(headers).filter(([k]) => k !== 'content-type'));
 
-const parseJson = (text: string): any => {
+/** Baca jawaban upload (JSON berawalan `for (;;);`); jawaban lain dicatat dan dijelaskan di galat. */
+const readUpload = async (response: Response, step: string, secrets: string[]): Promise<any> => {
+    const text = await response.text();
     try {
         return JSON.parse(text.replace(/^for \(;;\);/, ''));
     } catch {
-        throw new HttpError(502, 'Facebook returned an unreadable upload answer.');
+        const seen = describeAnswer(response.status, response.headers.get('content-type'), text, secrets);
+        console.warn(`[facebook-upload] ${step}: unreadable answer, ${seen}`);
+        throw new HttpError(502, `Facebook returned an unreadable ${step} answer (${seen}).`);
     }
+};
+
+/** Jawaban upload terbaca tetapi menolak: catat status dan kode galat, tanpa isi jawaban. */
+const refusedUpload = (response: Response, step: string, body: any): HttpError => {
+    const reason = String(body?.errorDescription ?? body?.errorSummary ?? `${step} failed`);
+    const code = Number.isInteger(body?.error) ? `, error ${body.error}` : '';
+    console.warn(`[facebook-upload] ${step}: refused, HTTP ${response.status}${code}`);
+    return mapMetaError(facebookSite, response.status, `${reason} (${step}, HTTP ${response.status}${code})`);
 };
 
 /** Unggah satu foto ke composer; mengembalikan photoID. */
@@ -216,18 +232,19 @@ export const uploadPhoto = async (actor: string, t: MetaTokens, bytes: Uint8Arra
     form.set('waterfallxapp', 'comet');
     form.set('farr', new Blob([bytes as BlobPart], { type }), `photo.${type.split('/')[1] ?? 'jpg'}`);
     form.set('upload_id', `jsc_c_${Math.floor(Math.random() * 1e6).toString(36)}`);
-    const response = await request(`https://upload.facebook.com/ajax/react_composer/attachments/photo/upload?${new URLSearchParams(formFields(actor, t))}`, {
+    const response = await request(`https://upload.facebook.com/ajax/react_composer/attachments/photo/upload?${new URLSearchParams(uploadFields(actor, t))}`, {
         method: 'POST',
         mode: 'xhr',
         retries: 0,
         timeout: 120,
-        headers: withoutContentType(metaHeaders(facebookSite, t)),
+        // www → upload.facebook.com adalah same-site, bukan same-origin
+        headers: { ...withoutContentType(metaHeaders(facebookSite, t)), 'sec-fetch-site': 'same-site' },
         body: form,
     });
-    const body = parseJson(await response.text());
+    const body = await readUpload(response, 'photo upload', fbSecrets(actor, t));
     const id = body?.payload?.photoID as string | undefined;
     if (!id) {
-        throw mapMetaError(facebookSite, response.status, String(body?.errorDescription ?? body?.errorSummary ?? 'photo upload failed'));
+        throw refusedUpload(response, 'photo upload', body);
     }
     return String(id);
 };
@@ -250,22 +267,22 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
     const waterfall = randomUUID();
     const ext = type.split('/')[1] === 'quicktime' ? 'mov' : (type.split('/')[1] ?? 'mp4');
     const common = { waterfall_id: waterfall, target_id: actor, source: 'composer', composer_entry_point_ref: 'timeline', supports_chunking: 'true' };
-    const post = async (url: string, fields: Record<string, string>) => {
+    const post = async (url: string, step: string, fields: Record<string, string>) => {
         const response = await request(`${url}?${new URLSearchParams({ av: actor })}`, {
             method: 'POST',
             mode: 'xhr',
             retries: 0,
             timeout: 120,
             headers: { ...metaHeaders(facebookSite, t), X_FB_VIDEO_WATERFALL_ID: waterfall },
-            body: new URLSearchParams({ ...fields, ...webForm(actor, t), ...(t.dtsg && { fb_dtsg: t.dtsg, jazoest: jazoestOf(t.dtsg) }), lsd: t.lsd }),
+            body: new URLSearchParams({ ...fields, ...uploadFields(actor, t) }),
         });
-        const body = parseJson(await response.text());
+        const body = await readUpload(response, step, fbSecrets(actor, t));
         if (!body?.payload) {
-            throw mapMetaError(facebookSite, response.status, String(body?.errorDescription ?? body?.errorSummary ?? 'video upload failed'));
+            throw refusedUpload(response, step, body);
         }
         return body.payload;
     };
-    const started = await post(startUri, { ...common, supports_file_api: 'true', file_size: String(bytes.length), file_extension: ext, partition_start_offset: '0', partition_end_offset: String(bytes.length), has_file_been_replaced: 'false' });
+    const started = await post(startUri, 'video upload start', { ...common, supports_file_api: 'true', file_size: String(bytes.length), file_extension: ext, partition_start_offset: '0', partition_end_offset: String(bytes.length), has_file_been_replaced: 'false' });
     const videoId = String(started.video_id ?? '');
     const sessionId = String(started.upload_session_id ?? '');
     if (!videoId || !sessionId) {
@@ -295,12 +312,20 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
         },
         body: from > 0 ? bytes.slice(from) : bytes,
     });
-    const chunk = (await rupload.json().catch(() => ({})))?.h as string | undefined;
+    const answer = await rupload.text();
+    let chunk: string | undefined;
+    try {
+        chunk = JSON.parse(answer)?.h;
+    } catch {
+        chunk = undefined;
+    }
     if (!rupload.ok || !chunk) {
-        throw new HttpError(502, `Facebook refused the video bytes (${rupload.status}).`);
+        const seen = describeAnswer(rupload.status, rupload.headers.get('content-type'), answer, fbSecrets(actor, t));
+        console.warn(`[facebook-upload] video bytes: refused, ${seen}`);
+        throw new HttpError(502, `Facebook refused the video bytes (${seen}).`);
     }
     const elapsed = Math.max(Date.now() - t0, 1) / 1000;
-    const received = await post(receiveUri, { ...common, video_id: videoId, supports_upload_service: 'true', partition_start_offset: '0', partition_end_offset: String(bytes.length), start_offset: '0', end_offset: String(bytes.length), upload_speed: String(bytes.length / elapsed), fbuploader_video_file_chunk: chunk, has_file_been_replaced: 'false' });
+    const received = await post(receiveUri, 'video upload finish', { ...common, video_id: videoId, supports_upload_service: 'true', partition_start_offset: '0', partition_end_offset: String(bytes.length), start_offset: '0', end_offset: String(bytes.length), upload_speed: String(bytes.length / elapsed), fbuploader_video_file_chunk: chunk, has_file_been_replaced: 'false' });
     if (Number(received.end_offset) !== bytes.length) {
         throw new HttpError(502, 'Facebook did not confirm the whole video.');
     }
@@ -336,18 +361,21 @@ export const postFacebook = async (input: FacebookPostInput) => {
     if (input.text.length > 63_000) {
         throw badRequest('A Facebook post is at most 63000 characters.');
     }
-    const loaded = [];
-    for (const item of media) {
-        // eslint-disable-next-line no-await-in-loop
-        loaded.push(await loadMedia(item));
-    }
-    checkFacebookMedia(loaded.map((m) => m.category));
-    const tokens = await openMeta(facebookSite, cookie);
-    const attachments: Attachment[] = [];
-    for (const item of loaded) {
-        // eslint-disable-next-line no-await-in-loop
-        attachments.push(item.category === 'tweet_video' ? videoAttachment(await uploadVideo(actor, tokens, item.bytes, item.type)) : photoAttachment(await uploadPhoto(actor, tokens, item.bytes, item.type)));
-    }
+    const { tokens, attachments } = await beforeCreate('Facebook', async () => {
+        const loaded = [];
+        for (const item of media) {
+            // eslint-disable-next-line no-await-in-loop
+            loaded.push(await loadMedia(item));
+        }
+        checkFacebookMedia(loaded.map((m) => m.category));
+        const tokens = await openMeta(facebookSite, cookie);
+        const attachments: Attachment[] = [];
+        for (const item of loaded) {
+            // eslint-disable-next-line no-await-in-loop
+            attachments.push(item.category === 'tweet_video' ? videoAttachment(await uploadVideo(actor, tokens, item.bytes, item.type)) : photoAttachment(await uploadPhoto(actor, tokens, item.bytes, item.type)));
+        }
+        return { tokens, attachments };
+    });
     const { status, body } = await metaMutation(facebookSite, tokens, 'ComposerStoryCreateMutation', composerDocId, buildComposerVariables(actor, input.text, attachments, input.audience ?? 'public', { mutation: '1', idempotence: randomUUID(), session: randomUUID() }), '/api/graphql/', webForm(actor, tokens));
     const created = body?.data?.story_create;
     const storyId = (created?.story?.id ?? created?.story_id) as string | undefined;
@@ -367,7 +395,7 @@ const commentFacebook = async (input: FacebookPostInput, cookie: string, actor: 
         throw badRequest('A Facebook comment is at most 8000 characters.');
     }
     const postId = facebookTargetId(input.replyTo!);
-    const tokens = await openMeta(facebookSite, cookie);
+    const tokens = await beforeCreate('Facebook', () => openMeta(facebookSite, cookie));
     const { status, body } = await metaMutation(facebookSite, tokens, 'useCometUFICreateCommentMutation', createCommentDocId, buildCreateCommentVariables(actor, postId, input.text, { mutation: '1', idempotence: randomUUID(), session: randomUUID() }), '/api/graphql/', webForm(actor, tokens));
     const id = /"id":"(Y29tbWVudDo[A-Za-z0-9=]+)"/.exec(JSON.stringify(body?.data?.comment_create ?? {}))?.[1];
     if (!id) {
