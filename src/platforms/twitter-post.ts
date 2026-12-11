@@ -217,6 +217,13 @@ export const chunks = (bytes: Uint8Array, size = chunkSize): Uint8Array[] => {
     return parts;
 };
 
+/** `MEDIA_DIRECT_HOSTS` (process environment only, never a request header): exact `host` or `host:port`, comma separated. */
+export const isDirectMediaHost = (url: URL): boolean =>
+    (process.env.MEDIA_DIRECT_HOSTS ?? '')
+        .split(',')
+        .map((host) => host.trim().toLowerCase())
+        .includes(url.host);
+
 export const loadMedia = async (media: MediaInput): Promise<{ bytes: Uint8Array; type: string; category: Category }> => {
     let bytes: Uint8Array;
     let type: string;
@@ -230,7 +237,10 @@ export const loadMedia = async (media: MediaInput): Promise<{ bytes: Uint8Array;
         if (url.protocol !== 'https:' && url.protocol !== 'http:') {
             throw badRequest('media.url must be http or https.');
         }
-        const response = await request(url.toString(), { timeout: 120, retries: 1 });
+        // The operator's own media storage is read directly: a slow account proxy must not stop a post there.
+        // Redirects are not followed then, so the listed host cannot send the server's address elsewhere.
+        const direct = isDirectMediaHost(url);
+        const response = await request(url.toString(), { timeout: 120, retries: 1, ...(direct && { direct, redirect: 'manual' as const }) });
         if (!response.ok) {
             throw badRequest(`media.url answered ${response.status}.`);
         }

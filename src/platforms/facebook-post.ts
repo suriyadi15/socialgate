@@ -395,7 +395,7 @@ const commentFacebook = async (input: FacebookPostInput, cookie: string, actor: 
         throw badRequest('A Facebook comment is at most 8000 characters.');
     }
     const postId = facebookTargetId(input.replyTo!);
-    const tokens = await openMeta(facebookSite, cookie);
+    const tokens = await beforeCreate('Facebook', () => openMeta(facebookSite, cookie));
     const { status, body } = await metaMutation(facebookSite, tokens, 'useCometUFICreateCommentMutation', createCommentDocId, buildCreateCommentVariables(actor, postId, input.text, { mutation: '1', idempotence: randomUUID(), session: randomUUID() }), '/api/graphql/', webForm(actor, tokens));
     const id = /"id":"(Y29tbWVudDo[A-Za-z0-9=]+)"/.exec(JSON.stringify(body?.data?.comment_create ?? {}))?.[1];
     if (!id) {

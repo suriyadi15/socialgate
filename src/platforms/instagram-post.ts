@@ -258,6 +258,11 @@ const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uin
             timeout: 60,
             headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-ig-d': 'www', 'x-fb-qpl-active-flows': '379199405', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
             body: buildClipsForm(uploadId, caption, tokens),
+        }).catch((error: unknown) => {
+            if (attempt > 0 && error instanceof HttpError) {
+                error.notSent = false;
+            }
+            throw error;
         });
         // eslint-disable-next-line no-await-in-loop
         const answer = await response.text();
@@ -313,7 +318,7 @@ const commentInstagram = async (input: InstagramPostInput & { replyTo: string })
         throw badRequest('An Instagram comment needs "text".');
     }
     const mediaId = instagramMediaId(input.replyTo);
-    const tokens = await openMeta(instagramSite, requireMetaCookie(instagramSite));
+    const tokens = await beforeCreate('Instagram', () => openMeta(instagramSite, requireMetaCookie(instagramSite)));
     const { status, body } = await metaMutation(instagramSite, tokens, 'PolarisPostCommentInputRevampedMutation', commentDocId, buildCommentVariables(mediaId, input.text));
     const created = body?.data?.xig_comment_create;
     const pk = created?.comment?.pk as string | undefined;

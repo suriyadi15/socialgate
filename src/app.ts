@@ -116,6 +116,10 @@ export const createApp = (accessKey: string) => {
     app.notFound((c) => c.json({ error: { message: `No route ${c.req.path}` } }, 404));
     app.onError((error, c) => {
         if (error instanceof HttpError) {
+            // A write whose tunnel never opened is a definite failure, not "maybe done"
+            if (error.notSent && c.req.method === 'POST') {
+                return c.json({ error: { message: `Nothing was sent. ${error.message}` } }, 422);
+            }
             return c.json({ error: { message: error.message } }, error.status);
         }
         console.error(`Unhandled error on ${c.req.path}: ${error.stack ?? error}`);

@@ -19,6 +19,7 @@ Image tags on `ghcr.io/suriyadi15/socialgate` (linux/amd64 and linux/arm64): `la
 | `PORT`        | 3000    |                                                          |
 | `CACHE_TTL`   | 300     | Seconds a finished feed is kept                          |
 | `CONTENT_TTL` | 3600    | Seconds details (user ids, tokens, ...) are kept         |
+| `MEDIA_DIRECT_HOSTS` | | Your own media storage, comma separated `host` or `host:port`: `media.url` on these is fetched without the proxy, redirects not followed |
 | `BROWSER_POOL` | 1 | Browsers that may run at once, for every browser feature (today the password logins). A launch beyond that waits for a free one. A free CloakBrowser key allows one: raise it only with a paid key |
 | `BROWSER_POOL_WAIT` | 120 | Seconds a launch waits for a free browser before `429` |
 | `BROWSER_HEADED` | auto | `1`/`0` forces a headed/headless browser; by default headed when a display (`DISPLAY`/`WAYLAND_DISPLAY`) is there. x.com refuses headless browsers (403) |
@@ -299,7 +300,7 @@ Threads, Facebook and Instagram share one body (JSON):
 
 X keeps its own body, see [X / Twitter](#x--twitter-1).
 
-`media` items are fetched through the request's proxy (`url`) or decoded (`data`). Size limits: image 5 MB, GIF 15 MB, video 512 MB; the JSON body is capped at 32 MB, so use `url` for large files.
+`media` items are fetched through the request's proxy (`url`; hosts in `MEDIA_DIRECT_HOSTS` directly) or decoded (`data`). Size limits: image 5 MB, GIF 15 MB, video 512 MB; the JSON body is capped at 32 MB, so use `url` for large files.
 
 ### Threads
 
