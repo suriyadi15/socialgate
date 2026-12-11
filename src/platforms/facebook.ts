@@ -4,14 +4,15 @@ import { randomBytes } from 'node:crypto';
 import { load } from 'cheerio';
 
 import { tryGet } from '../cache';
-import { getEnv, recordSession } from '../context';
+import { getEnv } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import { type Feed, hashtagsOf, type Item, mentionsOf, type SocialMeta } from '../feed';
 import { escapeHtml, img, textToHtml } from '../html';
 import { getText, request, requestWithin } from '../http';
 import type { PostDetail } from '../post';
 import { toNumber } from '../post';
-import { facebookTargetId } from './facebook-post';
+import { facebookSite, facebookTargetId } from './facebook-post';
+import { openMeta } from './meta-web';
 import { parseDate } from '../time';
 import { facebookPostUrl, isFacebookHost } from './post-url';
 
@@ -661,30 +662,13 @@ export const getFacebookSession = async () => {
     if (!cookie) {
         throw needsCredential('Facebook sessions need FACEBOOK_COOKIE.');
     }
-    const response = await request(`${baseUrl}/ajax/dtsg/?__a=1`, { headers: { cookie } });
-    if (response.status === 401 || response.status === 403) {
-        throw needsCredential('Facebook refused FACEBOOK_COOKIE, it is expired or blocked.');
+    const id = /(?:^|;\s*)c_user=(\d+)/.exec(cookie)?.[1];
+    if (!id) {
+        throw needsCredential('FACEBOOK_COOKIE must contain c_user.');
     }
-    const token = await response
-        .text()
-        .then((t) => JSON.parse(t.replace('for (;;);', '')).payload?.token as string | undefined)
-        .catch(() => undefined);
-    if (!token) {
-        throw needsCredential('Facebook did not accept FACEBOOK_COOKIE, it is expired or blocked.');
-    }
-    const jar = Object.fromEntries(cookie.split(/;\s*/).filter(Boolean).map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
-    for (const line of response.headers.getSetCookie()) {
-        const [pair] = line.split(';');
-        const index = pair.indexOf('=');
-        if (index > 0 && pair.slice(index + 1) !== '' && pair.slice(index + 1) !== 'deleted') {
-            jar[pair.slice(0, index)] = pair.slice(index + 1);
-        }
-    }
-    const next = Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
-    if (next !== cookie) {
-        recordSession({ FACEBOOK_COOKIE: next });
-    }
-    return { account: { id: jar.c_user } };
+    // The same page and token posting starts with. /ajax/dtsg is no test: it hands a token to anyone, signed in or not
+    await openMeta(facebookSite, cookie);
+    return { account: { id } };
 };
 
 type CommentNode = { legacy_fbid?: string; depth?: number; body?: { text?: string }; author?: { id?: string; name?: string; url?: string }; created_time?: number; feedback?: { replies_fields?: { total_count?: number } } };

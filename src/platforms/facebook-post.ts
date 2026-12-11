@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { badRequest, HttpError } from '../errors';
 import { request } from '../http';
 import { beforeCreate, describeAnswer, secretsOf } from '../publish';
-import { jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
+import { assertSignedIn, jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
 import { loadMedia, type MediaInput } from './twitter-post';
 
 export const facebookSite: MetaSite = { base: 'https://www.facebook.com', cookieName: 'FACEBOOK_COOKIE', label: 'Facebook' };
@@ -221,6 +221,7 @@ const refusedUpload = (response: Response, step: string, body: any): HttpError =
     const reason = String(body?.errorDescription ?? body?.errorSummary ?? `${step} failed`);
     const code = Number.isInteger(body?.error) ? `, error ${body.error}` : '';
     console.warn(`[facebook-upload] ${step}: refused, HTTP ${response.status}${code}`);
+    assertSignedIn(facebookSite, body);
     return mapMetaError(facebookSite, response.status, `${reason} (${step}, HTTP ${response.status}${code})`);
 };
 

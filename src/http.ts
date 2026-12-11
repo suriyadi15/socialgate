@@ -53,6 +53,34 @@ export type FetchOptions = {
     direct?: boolean;
 };
 
+// Domains whose hosts share one session cookie. fetch() drops `Cookie` on any redirect to another host (www.facebook.com
+// answers 302 to web.facebook.com), which turns a signed-in request into a signed-out one.
+const cookieSites = ['facebook.com', 'instagram.com', 'threads.com', 'threads.net', 'x.com', 'twitter.com', 'tiktok.com', 'youtube.com'];
+const siteOf = (url: URL) => cookieSites.find((site) => url.hostname === site || url.hostname.endsWith(`.${site}`));
+
+/** A GET with a cookie: redirects are followed here, keeping it between hosts of one platform and dropping it anywhere else. */
+const fetchKeepingCookie = async (url: string, init: RequestInit & { headers: Record<string, string>; proxy?: string }, proxy: string | undefined): Promise<Response> => {
+    const headers = { ...init.headers };
+    let current = new URL(url);
+    for (let hop = 0; ; hop++) {
+        // eslint-disable-next-line no-await-in-loop
+        const response = await fetch(current.toString(), { ...init, headers, redirect: 'manual' } as RequestInit);
+        assertTunnelOpened(current.toString(), response, proxy);
+        const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+        if (!location || hop === 10) {
+            return response;
+        }
+        const next = new URL(location, current);
+        const sameSite = next.host === current.host || (siteOf(next) !== undefined && siteOf(next) === siteOf(current));
+        if (!sameSite || (current.protocol === 'https:' && next.protocol !== 'https:')) {
+            delete headers.cookie;
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await response.body?.cancel();
+        current = next;
+    }
+};
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Sends a request through the proxy of the running request (PROXY_URI), retrying network errors and 5xx. */
@@ -79,7 +107,7 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
     for (let attempt = 0; attempt <= retries; attempt++) {
         try {
             // eslint-disable-next-line no-await-in-loop
-            const response = await fetch(url, {
+            const init = {
                 method,
                 headers,
                 body: body as BodyInit | undefined,
@@ -87,7 +115,8 @@ export const request = async (url: string, options: FetchOptions = {}): Promise<
                 signal: AbortSignal.timeout((options.timeout ?? 30) * 1000),
                 // Bun's own option, undici dispatchers are ignored by Bun; a SOCKS proxy goes through the local bridge
                 proxy: await fetchProxy(proxy),
-            } as RequestInit);
+            };
+            const response = headers.cookie && method === 'GET' && init.redirect === 'follow' ? await fetchKeepingCookie(url, init, proxy) : await fetch(url, init as RequestInit);
             assertTunnelOpened(url, response, proxy);
             if (response.status >= 500 && attempt < retries) {
                 lastError = new Error(`${response.status} from ${new URL(url).host}`);
