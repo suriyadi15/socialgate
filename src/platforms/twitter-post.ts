@@ -1,8 +1,9 @@
 // Write side of X (post, delete, me, session), ported from postgate. It shares the session handling (cookies, query ids,
 // x-client-transaction-id) with the read routes in ./twitter, so one account has one session.
-import { recordSession } from '../context';
+import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import { request } from '../http';
+import { beforeCreate, diagnosed, secretsOf } from '../publish';
 import { apiUrl, bearerToken, cookieString, getCookies, getQueryIds, getTransactionId, renewCsrf, requireCredential, twitterGet } from './twitter';
 
 const uploadUrl = 'https://upload.x.com/i/media/upload.json';
@@ -166,21 +167,24 @@ export const mapGraphqlError = (errors: Array<{ code?: number; message?: string 
     }
 };
 
+const xSecrets = () => secretsOf(getEnv('TWITTER_COOKIE'), getEnv('TWITTER_AUTH_TOKEN'));
+
 const graphql = async (operation: 'CreateTweet' | 'DeleteTweet', variables: unknown, features: unknown, referer?: string) => {
     const ids = await getQueryIds();
     const path = `/graphql/${ids[operation]}/${operation}`;
     const response = await twitterCall(`${apiUrl}${path}`, { method: 'POST', json: { variables, features, queryId: ids[operation] }, transactionPath: `/i/api${path}`, referer });
+    const answer = await response.text();
     let data: any;
     try {
-        data = await response.json();
+        data = JSON.parse(answer);
     } catch {
-        throw new HttpError(502, `Twitter answered ${response.status} without JSON.`);
+        throw diagnosed(new HttpError(502, `Twitter answered ${response.status} without JSON.`), response, answer, xSecrets());
     }
     if (Array.isArray(data?.errors) && data.errors.length > 0) {
-        throw mapGraphqlError(data.errors);
+        throw diagnosed(mapGraphqlError(data.errors), response, answer, xSecrets());
     }
     if (!response.ok) {
-        throw new HttpError(502, `Twitter answered ${response.status}.`);
+        throw diagnosed(new HttpError(502, `Twitter answered ${response.status}.`), response, answer, xSecrets());
     }
     return data;
 };
@@ -267,8 +271,8 @@ const upload = async (command: Record<string, string>, extra?: { index: number; 
         response = await twitterCall(uploadUrl, { method: 'POST', body: new URLSearchParams(command) });
     }
     if (!response.ok) {
-        const detail = await response.text().then((t) => t.slice(0, 200)).catch(() => '');
-        throw new HttpError(502, `Twitter media upload answered ${response.status}${detail ? `: ${detail}` : ''}`);
+        const answer = await response.text().catch(() => '');
+        throw diagnosed(new HttpError(502, `Twitter media upload (${command.command}) answered ${response.status}.`), response, answer, xSecrets());
     }
     const text = await response.text();
     return text ? JSON.parse(text) : {};
@@ -385,22 +389,29 @@ export const postTweet = async (input: TweetInput) => {
     if (input.replyTo) {
         tweetIdOf(input.replyTo);
     }
-    if (input.replyTo && input.warmup !== false) {
-        await warmReply(input.replyTo);
-    }
-    // Everything is downloaded and checked before the first byte is uploaded
-    const loaded: Loaded[] = [];
-    for (const media of input.media ?? []) {
-        // eslint-disable-next-line no-await-in-loop
-        loaded.push(await loadMedia(media));
-    }
-    checkMedia(loaded.map((m) => m.category));
-    const mediaIds: string[] = [];
-    for (const media of loaded) {
-        // Upload one by one, the order of the array is the order in the tweet
-        // eslint-disable-next-line no-await-in-loop
-        mediaIds.push(await uploadMedia(media));
-    }
+    // Everything up to CreateTweet cannot publish: a failure here is reported as definite
+    const mediaIds = await beforeCreate('X', async () => {
+        if (input.replyTo && input.warmup !== false) {
+            await warmReply(input.replyTo);
+        }
+        // Everything is downloaded and checked before the first byte is uploaded
+        const loaded: Loaded[] = [];
+        for (const media of input.media ?? []) {
+            // eslint-disable-next-line no-await-in-loop
+            loaded.push(await loadMedia(media));
+        }
+        checkMedia(loaded.map((m) => m.category));
+        const ids: string[] = [];
+        for (const media of loaded) {
+            // Upload one by one, the order of the array is the order in the tweet
+            // eslint-disable-next-line no-await-in-loop
+            ids.push(await uploadMedia(media));
+        }
+        // Cookies and signing keys are fetched now (and cached), so failing to get them is not "maybe posted"
+        await getCookies();
+        await getTransactionId('POST', '/i/api/graphql/CreateTweet', false);
+        return ids;
+    });
     const data = await graphql('CreateTweet', buildCreateTweetVariables(input, mediaIds), createTweetFeatures, input.replyTo ? `https://x.com/i/status/${tweetIdOf(input.replyTo)}` : undefined);
     const result = data?.data?.create_tweet?.tweet_results?.result;
     const id: string | undefined = result?.rest_id ?? result?.tweet?.rest_id;

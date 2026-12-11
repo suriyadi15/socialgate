@@ -2,6 +2,7 @@
 import { getEnv, recordSession } from '../context';
 import { HttpError, needsCredential } from '../errors';
 import { request } from '../http';
+import { diagnosed, secretsOf } from '../publish';
 
 export type MetaSite = { base: string; cookieName: 'INSTAGRAM_COOKIE' | 'FACEBOOK_COOKIE'; appId?: string; label: string };
 export type MetaTokens = { cookie: string; csrf?: string; lsd: string; dtsg?: string; actor?: string; rev?: string; hsi?: string };
@@ -99,14 +100,16 @@ export const metaMutation = async (site: MetaSite, t: MetaTokens, name: string, 
         }),
     });
     const text = await response.text();
-    if (text.startsWith('<')) {
-        throw needsCredential(`${site.label} refused ${site.cookieName}, it is expired or blocked.`);
+    const secrets = secretsOf(t.cookie, t.lsd, t.dtsg, t.csrf);
+    // A 5xx error page says nothing about the session, and the action may have run: only a page below 500 is a login wall
+    if (text.startsWith('<') && response.status < 500) {
+        throw diagnosed(needsCredential(`${site.label} refused ${site.cookieName}, it is expired or blocked.`), response, text, secrets);
     }
     let body: any;
     try {
         body = JSON.parse(text.replace(/^for \(;;\);/, ''));
     } catch {
-        throw new HttpError(502, `${site.label} returned an unreadable answer (${response.status}).`);
+        throw diagnosed(new HttpError(502, `${site.label} returned an unreadable answer.`), response, text, secrets);
     }
     return { status: response.status, body };
 };

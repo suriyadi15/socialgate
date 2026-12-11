@@ -752,7 +752,7 @@ components:
     Error:
       description: |
         400 bad input or invisible target, 401 wrong access key, 404 target not found, 409 duplicate,
-        413 media too large, 422 refused by the platform (looks automated) or a Facebook post that
+        413 media too large, 422 refused by the platform (looks automated) or a timeline post that
         failed before it was created, 429 rate limit,
         502 platform failure or changed web app, 503 credential missing, expired, blocked or locked.
       content:

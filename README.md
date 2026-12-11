@@ -245,7 +245,7 @@ Posting, commenting, deleting and session checks. The machine-readable spec is [
   | 404 | Target post not found |
   | 409 | Duplicate content |
   | 413 | Media too large |
-  | 422 | Refused by the platform (looks automated, restricted, not allowed), or a Facebook post that failed before it was created ("Nothing was posted on Facebook.") |
+  | 422 | Refused by the platform (looks automated, restricted, not allowed), or a timeline post that failed before it was created ("Nothing was posted on <platform>.") |
   | 429 | Platform rate limit or daily limit |
   | 502 | Platform failure or a changed web app (the call needs to be re-captured) |
   | 503 | Credential missing, expired, blocked or locked |

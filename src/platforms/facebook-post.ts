@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 import { badRequest, HttpError } from '../errors';
 import { request } from '../http';
+import { beforeCreate, describeAnswer, secretsOf } from '../publish';
 import { jazoestOf, mapMetaError, type MetaSite, type MetaTokens, metaHeaders, metaMutation, openMeta, requireMetaCookie } from './meta-web';
 import { loadMedia, type MediaInput } from './twitter-post';
 
@@ -199,30 +200,9 @@ export const canonicalStoryId = (actor: string, storyId: string): string => {
 /** Field yang dikirim web app Comet pada query upload: sama dengan mutation, ditambah token halaman. */
 const uploadFields = (actor: string, t: MetaTokens) => ({ ...webForm(actor, t), ...(t.dtsg && { fb_dtsg: t.dtsg, jazoest: jazoestOf(t.dtsg) }), lsd: t.lsd });
 
+const fbSecrets = (actor: string, t: MetaTokens) => secretsOf(t.cookie, actor, t.lsd, t.dtsg, t.csrf);
+
 const withoutContentType = (headers: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(headers).filter(([k]) => k !== 'content-type'));
-
-/** Nilai rahasia sesi yang tidak boleh muncul di log atau pesan galat. */
-const secretsOf = (actor: string, t: MetaTokens): string[] => [actor, t.lsd, t.dtsg, t.csrf, ...t.cookie.split(';').map((pair) => pair.slice(pair.indexOf('=') + 1).trim())].filter((v): v is string => !!v && v.length >= 4);
-
-/**
- * Ringkasan jawaban yang tak terbaca: status, content-type, ukuran, lalu potongan teks yang sudah dibersihkan.
- * Dari halaman HTML hanya teks yang tampil (isi script/style dan atribut dibuang), token panjang dan angka id disamarkan.
- * Murni.
- */
-export const describeAnswer = (status: number, contentType: string | null, text: string, secrets: string[] = []): string => {
-    let snippet = /<(?:!doctype|html|head|body|title)\b/i.test(text) ? text.replace(/<(script|style)\b[\s\S]*?(?:<\/\1>|$)/gi, ' ').replace(/<[^>]*>/g, ' ') : text;
-    for (const secret of secrets) {
-        snippet = snippet.replaceAll(secret, '[secret]');
-    }
-    snippet = snippet
-        .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]')
-        .replace(/[\w+/=%:-]{20,}/g, '[token]')
-        .replace(/\d{6,}/g, '[number]')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 160);
-    return `HTTP ${status}, ${contentType?.split(';')[0] || 'no content-type'}, ${text.length} chars${snippet ? `: ${snippet}` : ', empty body'}`;
-};
 
 /** Baca jawaban upload (JSON berawalan `for (;;);`); jawaban lain dicatat dan dijelaskan di galat. */
 const readUpload = async (response: Response, step: string, secrets: string[]): Promise<any> => {
@@ -244,23 +224,6 @@ const refusedUpload = (response: Response, step: string, body: any): HttpError =
     return mapMetaError(facebookSite, response.status, `${reason} (${step}, HTTP ${response.status}${code})`);
 };
 
-/**
- * Semua langkah sebelum mutation composer tidak bisa membuat postingan. Kegagalan yang tadinya 502 (dibaca pemanggil
- * sebagai "mungkin sudah terbit") dilaporkan 422: pasti gagal. Status lain (400, 413, 429, 503) tetap.
- */
-const beforeCreate = async <T>(work: () => Promise<T>): Promise<T> => {
-    try {
-        return await work();
-    } catch (error) {
-        if (error instanceof HttpError && error.status !== 502) {
-            throw error;
-        }
-        const reason = error instanceof HttpError ? error.message : `${(error as Error)?.name ?? 'Error'} while preparing the post.`;
-        console.warn(`[facebook-upload] nothing was posted: ${reason}`);
-        throw new HttpError(422, `Nothing was posted on Facebook. ${reason}`);
-    }
-};
-
 /** Unggah satu foto ke composer; mengembalikan photoID. */
 export const uploadPhoto = async (actor: string, t: MetaTokens, bytes: Uint8Array, type: string): Promise<string> => {
     const form = new FormData();
@@ -278,7 +241,7 @@ export const uploadPhoto = async (actor: string, t: MetaTokens, bytes: Uint8Arra
         headers: { ...withoutContentType(metaHeaders(facebookSite, t)), 'sec-fetch-site': 'same-site' },
         body: form,
     });
-    const body = await readUpload(response, 'photo upload', secretsOf(actor, t));
+    const body = await readUpload(response, 'photo upload', fbSecrets(actor, t));
     const id = body?.payload?.photoID as string | undefined;
     if (!id) {
         throw refusedUpload(response, 'photo upload', body);
@@ -313,7 +276,7 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
             headers: { ...metaHeaders(facebookSite, t), X_FB_VIDEO_WATERFALL_ID: waterfall },
             body: new URLSearchParams({ ...fields, ...uploadFields(actor, t) }),
         });
-        const body = await readUpload(response, step, secretsOf(actor, t));
+        const body = await readUpload(response, step, fbSecrets(actor, t));
         if (!body?.payload) {
             throw refusedUpload(response, step, body);
         }
@@ -357,7 +320,7 @@ export const uploadVideo = async (actor: string, t: MetaTokens, bytes: Uint8Arra
         chunk = undefined;
     }
     if (!rupload.ok || !chunk) {
-        const seen = describeAnswer(rupload.status, rupload.headers.get('content-type'), answer, secretsOf(actor, t));
+        const seen = describeAnswer(rupload.status, rupload.headers.get('content-type'), answer, fbSecrets(actor, t));
         console.warn(`[facebook-upload] video bytes: refused, ${seen}`);
         throw new HttpError(502, `Facebook refused the video bytes (${seen}).`);
     }
@@ -398,7 +361,7 @@ export const postFacebook = async (input: FacebookPostInput) => {
     if (input.text.length > 63_000) {
         throw badRequest('A Facebook post is at most 63000 characters.');
     }
-    const { tokens, attachments } = await beforeCreate(async () => {
+    const { tokens, attachments } = await beforeCreate('Facebook', async () => {
         const loaded = [];
         for (const item of media) {
             // eslint-disable-next-line no-await-in-loop

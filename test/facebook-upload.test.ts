@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 
 import { createApp } from '../src/app';
-import { describeAnswer } from '../src/platforms/facebook-post';
+import { describeAnswer } from '../src/publish';
 
 const app = createApp('k');
 const cookie = 'c_user=100012345678901; xs=SECRETXS%3Aabc';
