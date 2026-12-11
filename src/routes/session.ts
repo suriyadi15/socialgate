@@ -5,6 +5,7 @@ import { getProfile as getThreadsProfile, getThreadsSession } from '../platforms
 import { nextReportThreads, startReportThreads } from '../platforms/threads-report';
 import { deleteThreads, postThreads } from '../platforms/threads-post';
 import { getProfile as getTiktokProfile, getTiktokSession } from '../platforms/tiktok';
+import { postTiktok } from '../platforms/tiktok-post';
 import { getFacebookSession } from '../platforms/facebook';
 import { nextReportFacebook, startReportFacebook } from '../platforms/facebook-report';
 import { deleteFacebook, postFacebook } from '../platforms/facebook-post';
@@ -108,6 +109,7 @@ export const actions: Record<string, ActionRoutes> = {
     },
     tiktok: {
         '/session': { GET: () => getTiktokSession() },
+        '/post': { POST: ({ body }) => postTiktok(asPostInput(body)) },
         '/profile/:handle': { GET: ({ params }) => getTiktokProfile(params.handle) },
     },
     youtube: { '/profile/:handle': { GET: ({ params }) => getChannelProfile(params.handle) } },
