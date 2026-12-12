@@ -9,4 +9,4 @@ for _ in $(seq 1 50); do
     sleep 0.1
 done
 export DISPLAY=":$n"
-exec bun src/index.ts
+exec bun --max-http-header-size=65536 src/index.ts

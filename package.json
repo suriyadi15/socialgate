@@ -5,8 +5,8 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "start": "bun src/index.ts",
-        "dev": "bun --watch src/index.ts",
+        "start": "bun --max-http-header-size=65536 src/index.ts",
+        "dev": "bun --max-http-header-size=65536 --watch src/index.ts",
         "test": "bun test",
         "typecheck": "tsc --noEmit"
     },
