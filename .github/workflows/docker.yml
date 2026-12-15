@@ -19,8 +19,6 @@ jobs:
         steps:
             - uses: actions/checkout@v7
 
-            - uses: docker/setup-qemu-action@v4
-
             - uses: docker/setup-buildx-action@v4
 
             - name: Build for the smoke test
@@ -36,10 +34,13 @@ jobs:
             - name: Smoke test
               run: |
                   docker run -d --name smoke -e ACCESS_KEY=ci-key -p 3000:3000 socialgate:smoke
-                  for i in $(seq 1 20); do
+                  # The first start downloads Google Chrome before the server listens
+                  for i in $(seq 1 150); do
                       curl -fs http://127.0.0.1:3000/healthz && break
-                      sleep 1
+                      sleep 2
                   done
+                  docker logs smoke
+                  docker logs smoke 2>&1 | grep -q '\[chrome\] extension .* ready'
                   test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/healthz)" = 200
                   test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/youtube/user/@Google)" = 401
                   docker rm -f smoke
@@ -64,7 +65,7 @@ jobs:
               uses: docker/build-push-action@v7
               with:
                   context: .
-                  platforms: linux/amd64,linux/arm64
+                  platforms: linux/amd64
                   push: true
                   tags: ${{ steps.meta.outputs.tags }}
                   labels: ${{ steps.meta.outputs.labels }}

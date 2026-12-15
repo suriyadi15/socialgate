@@ -1,0 +1,9 @@
+{
+    "manifest_version": 3,
+    "name": "socialgate driver",
+    "version": "0.14.0",
+    "minimum_chrome_version": "116",
+    "background": { "service_worker": "background.js" },
+    "permissions": ["tabs", "cookies", "scripting", "webRequest", "webRequestAuthProvider", "alarms"],
+    "host_permissions": ["<all_urls>"]
+}

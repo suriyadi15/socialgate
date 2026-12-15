@@ -375,12 +375,12 @@ paths:
       tags: [Session]
       summary: Log in to X with username and password, returning a fresh session
       description: |
-        Logs in through X's web login page (CloakBrowser, with a fresh throwaway profile) with
+        Logs in through X's web login page (the browser of `BROWSER_DRIVER`, with a fresh throwaway profile) with
         `TWITTER_PASSWORD` plus `TWITTER_USERNAME` or `TWITTER_EMAIL`, answering the 2FA challenge with
         `TWITTER_TOTP_SECRET` (base32) when X asks for it and X's identity check with the username (or the email).
         The fresh cookie jar comes back in `X-Gate-Session`. The account's `PROXY_URI` is used by the browser;
-        `TWITTER_USER_AGENT` is not: the login runs with the browser's own identity. The gateway needs
-        `CLOAKBROWSER_LICENSE_KEY`. An email confirmation-code or phone challenge is not supported. When every browser of the
+        `TWITTER_USER_AGENT` is not: the login runs with the browser's own identity. With
+        `BROWSER_DRIVER=cloakbrowser` the gateway needs `CLOAKBROWSER_LICENSE_KEY`. An email confirmation-code or phone challenge is not supported. When every browser of the
         gateway's pool is busy the request waits for a free one. 429 = another login for this account is running or
         was tried less than 60s ago, no browser freed up in time, or X (Cloudflare) rate-limits logins from the
         gateway's IP after too many attempts (the message says how long).
@@ -540,8 +540,8 @@ paths:
       tags: [TikTok]
       summary: Post one video
       description: |
-        Credential `TIKTOK_COOKIE` with `sessionid`. Drives TikTok Studio in a plain Chromium; a captcha or
-        verification stops the call. Takes minutes. `503` = session dead, `422` = nothing was posted,
+        Credential `TIKTOK_COOKIE` with `sessionid`. Drives TikTok Studio in Google Chrome with the gateway's
+        extension; a captcha or verification stops the call. Takes minutes. `503` = session dead, `422` = nothing was posted,
         `502` = the Post button was pressed and the outcome is unknown. `audience` defaults to `public`.
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
       requestBody:
