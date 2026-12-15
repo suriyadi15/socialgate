@@ -96,6 +96,21 @@ const nextOutcome = async (page: BrowserPage, site: Site, askCode: boolean): Pro
     return 'timeout';
 };
 
+/**
+ * Where the page stood when nothing recognisable appeared: the path (never the query) and the headline it shows.
+ * Written into the error and the log so a login that stalls on an unknown screen can be read without a screenshot.
+ */
+export const describePage = async (page: BrowserPage): Promise<string> => {
+    let path = '?';
+    try {
+        path = new URL(page.url()).pathname;
+    } catch {
+        // keep '?'
+    }
+    const heading = await page.text('h1, h2, [role="heading"]').catch(() => '');
+    return heading ? `page ${path}, shows "${heading}"` : `page ${path}`;
+};
+
 const failure = async (page: BrowserPage, site: Site, outcome: Outcome, where: string): Promise<HttpError> => {
     if (outcome === 'captcha') {
         return needsCredential(`${site.label} asks to solve a CAPTCHA ${where}. The gateway does not solve it: log in by hand from this IP and send ${site.prefix}_COOKIE.`);
@@ -110,7 +125,12 @@ const failure = async (page: BrowserPage, site: Site, outcome: Outcome, where: s
     if (/wait a few minutes|try again later/i.test(message)) {
         return new HttpError(429, `${site.label} limited the login ${where}: ${message}`);
     }
-    return needsCredential(`${site.label} did not continue ${where}: ${message || 'wrong credential, or a challenge this login does not support'}`);
+    if (message) {
+        return needsCredential(`${site.label} did not continue ${where}: ${message}`);
+    }
+    const seen = await describePage(page);
+    console.warn(`[meta-login] ${site.label} stalled ${where} on an unknown screen: ${seen}`);
+    return needsCredential(`${site.label} did not continue ${where}: wrong credential, or a challenge this login does not support (${seen})`);
 };
 
 /** Runs the login steps on a fresh page; resolves with the cookie jar of the signed-in session. */

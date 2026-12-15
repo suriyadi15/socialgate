@@ -265,6 +265,27 @@ export const getCookies = (refresh = false) => tryGet<Record<string, string>>('t
 
 type Params = Record<string, string | number | boolean | undefined>;
 
+/**
+ * What to tell the caller when X refuses a session (401/403). X names the reason in its own error code: 64 = the
+ * account is suspended, 326 = locked until a person unlocks it. Callers (the bakom API) read these words to stop
+ * logging in again, so they must stay recognisable; any other refusal keeps the generic "expired" message.
+ */
+export const refusalMessage = async (response: Response): Promise<string> => {
+    let code: unknown;
+    try {
+        code = ((await response.clone().json()) as { errors?: { code?: unknown }[] })?.errors?.[0]?.code;
+    } catch {
+        // not JSON: nothing more to learn
+    }
+    if (code === 64) {
+        return 'X suspended the account (code 64): the session itself is valid, but the account cannot be used.';
+    }
+    if (code === 326) {
+        return 'X locked the account (code 326): a person has to unlock it on x.com.';
+    }
+    return 'Twitter refused TWITTER_AUTH_TOKEN, it is expired, locked or blocked.';
+};
+
 const twitterFetch = async (url: string, transactionPath: string | undefined, retryWithFreshId: () => Promise<any>, refreshTransactionId: boolean, csrfRetried = false): Promise<any> => {
     requireCredential();
     const cookies = await getCookies();
@@ -297,7 +318,7 @@ const twitterFetch = async (url: string, transactionPath: string | undefined, re
         return twitterFetch(url, transactionPath, retryWithFreshId, refreshTransactionId, true);
     }
     if (response.status === 401 || response.status === 403) {
-        throw needsCredential('Twitter refused TWITTER_AUTH_TOKEN, it is expired, locked or blocked.');
+        throw needsCredential(await refusalMessage(response));
     }
     if (response.status === 429) {
         throw new HttpError(429, 'Twitter rate limit reached for this account, try again later.');

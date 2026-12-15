@@ -136,7 +136,19 @@ const stuck = async ({ page, rateLimited }: Session, where: string): Promise<Htt
     if (/temporarily limited|try again later/i.test(alert)) {
         return new HttpError(429, `X limited the login ${where}: ${alert}`);
     }
-    const detail = alert ? `: ${alert}` : ' (wrong credential, or a challenge this login does not support)';
+    let seen = '';
+    if (!alert) {
+        // an unknown screen: say where the page stood, so the next failure can be read without a screenshot
+        let path = '?';
+        try {
+            path = new URL(page.url()).pathname;
+        } catch {
+            // keep '?'
+        }
+        seen = `; page ${path}`;
+        console.warn(`[twitter-login] X stalled ${where} on an unknown screen: page ${path}`);
+    }
+    const detail = alert ? `: ${alert}` : ` (wrong credential, or a challenge this login does not support${seen})`;
     return needsCredential(`X did not continue ${where}${detail}${/[.!?]$/.test(detail) ? '' : '.'}`);
 };
 
