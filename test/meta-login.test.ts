@@ -88,6 +88,20 @@ describe('POST /<meta>/login', () => {
         expect((await login('instagram')).status).toBe(503);
         expect(seen.typed).toHaveLength(2);
     });
+    test('503 on an unknown screen names the page, so the next failure can be read', async () => {
+        const warn = console.warn;
+        const logged: string[] = [];
+        console.warn = (...args: unknown[]) => void logged.push(args.join(' '));
+        try {
+            fakeBrowser('threads.com', [{ path: '/login/save-info', error: '' }]);
+            const response = await login('threads');
+            expect(response.status).toBe(503);
+            expect(await message(response)).toContain('page /login/save-info');
+            expect(logged.join('\n')).toContain('[meta-login] Threads stalled after the password');
+        } finally {
+            console.warn = warn;
+        }
+    });
     test('429 when the platform says to wait', async () => {
         fakeBrowser('instagram.com', [{ path: '/accounts/login/', error: 'Please wait a few minutes before you try again.' }]);
         expect((await login('instagram')).status).toBe(429);
