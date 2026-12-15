@@ -1,80 +1,83 @@
-// Alur posting TikTok dijalankan di Chromium sungguhan terhadap halaman tiruan (semua permintaan ke tiktok.com
-// dicegat): tanpa akun, tanpa jaringan ke TikTok. Dilewati bila tak ada Chromium (`TIKTOK_CHROMIUM_PATH`).
-import { existsSync } from 'node:fs';
-
+// Alur posting TikTok terhadap halaman tiruan berskenario (menggantikan browser): tanpa Chrome, tanpa akun, tanpa
+// jaringan. Chrome dan extension sungguhan diuji di test/tiktok-e2e.test.ts.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { type BrowserContext, chromium } from 'playwright-core';
 
 import { createApp } from '../src/app';
 import { resetBrowserPool } from '../src/browser';
-import { chromiumProxy, launchChromium, postedIdOf, setTiktokLauncher, tiktokCookies, tiktokTimeouts } from '../src/platforms/tiktok-post';
+import type { ElementState, ExtensionPage } from '../src/chrome/driver';
+import { postedIdOf, setTiktokLauncher, tiktokCookies, tiktokTimeouts } from '../src/platforms/tiktok-post';
+import type { Scenario } from './fixtures/tiktok-upload';
 
 const app = createApp('k');
-const binary = [process.env.TIKTOK_CHROMIUM_PATH, '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p): p is string => !!p && existsSync(p));
-
-type Scenario = {
-    audiences?: string[];
-    onPost?: 'accept' | 'reload' | 'silent' | 'captcha' | 'warning';
-    upload?: 'ok' | 'never' | 'captcha';
-    login?: boolean;
-    sticky?: boolean;
-};
-
-const html = (s: Scenario) => `<!doctype html><meta charset="utf-8"><body>
-<input type="file" accept="video/*">
-<div id="form" hidden>
-  <div id="status">Uploading 10%</div>
-  <div id="caption" contenteditable="true">upload</div>
-  <h3>Who can see this post</h3>
-  <button type="button" id="who">Everyone</button>
-  <div id="list" role="listbox" hidden>${(s.audiences ?? ['Everyone', 'Friends', 'Only you']).map((a) => `<div role="option">${a}</div>`).join('')}</div>
-  <button type="button" data-e2e="post_video_button" disabled>Post</button>
-</div>
-<script>
-const $ = (q) => document.querySelector(q);
-const dialog = (text) => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.textContent = text; document.body.append(d); };
-$('input').onchange = () => {
-  $('#form').hidden = false;
-  if (${JSON.stringify(s.upload ?? 'ok')} === 'captcha') return dialog('Drag the slider to verify to continue');
-  if (${JSON.stringify(s.upload ?? 'ok')} === 'ok') setTimeout(() => { $('#status').textContent = 'Uploaded'; $('[data-e2e]').disabled = false; }, 100);
-};
-$('#who').onclick = () => { $('#list').hidden = false; };
-for (const o of document.querySelectorAll('[role=option]')) o.onclick = () => { if (!${!!s.sticky}) $('#who').textContent = o.textContent; $('#list').hidden = true; };
-$('[data-e2e]').onclick = async () => {
-  const mode = ${JSON.stringify(s.onPost ?? 'accept')};
-  if (mode === 'captcha') return dialog('Verify to continue');
-  if (mode === 'warning') return dialog('Continue to post? Your content may be restricted');
-  const sent = { caption: $('#caption').innerText, audience: $('#who').textContent };
-  await fetch('/tiktok/web/project/post/v1/', { method: 'POST', body: JSON.stringify(sent) });
-  // seperti SPA (alamat berganti di tempat) atau pemuatan halaman baru (jawaban POST bisa terbuang)
-  if (mode === 'accept') history.pushState({}, '', '/tiktokstudio/content');
-  if (mode === 'reload') location.href = '/tiktokstudio/content';
-};
-</script>`;
 
 let video: Buffer;
 let sent: { caption: string; audience: string }[] = [];
 let posts = 0;
+let closed = 0;
 
-const serve = (scenario: Scenario) => {
-    setTiktokLauncher(async ({ profileDir }) => {
-        const context: BrowserContext = await chromium.launchPersistentContext(profileDir, { executablePath: binary, headless: true, locale: 'en-US' });
-        await context.route('**/*', async (route) => {
-            const url = new URL(route.request().url());
-            if (url.pathname.startsWith('/tiktok/web/project/post')) {
-                posts++;
-                sent.push(JSON.parse(route.request().postData() ?? '{}'));
-                return scenario.onPost === 'silent' ? route.fulfill({ body: 'x' }) : route.fulfill({ contentType: 'application/json', body: JSON.stringify({ status_code: 0, single_post_resp_list: [{ item_id: '7300000000000000001' }] }) });
-            }
-            if (url.pathname === '/tiktokstudio/upload') {
-                if (scenario.login) {
-                    return route.fulfill({ contentType: 'text/html', body: '<script>location.replace("/login?redirect=1")</script>' });
+const state = (visible: boolean, extra: Partial<ElementState> = {}): ElementState | null => (visible ? { visible: true, enabled: true, text: '', ...extra } : null);
+const hasText = (selector: string) => {
+    const [, pattern, flags] = selector.match(/:has-text\(\/(.*)\/([a-z]*)\)/s)!;
+    return new RegExp(pattern!, flags);
+};
+
+/** Halaman unggah tiruan: menjawab selektor yang dipakai tiktok-post.ts menurut skenario. */
+const serve = (s: Scenario) => {
+    setTiktokLauncher(async () => {
+        const audiences = s.audiences ?? ['Everyone', 'Friends', 'Only you'];
+        let url = 'about:blank';
+        let file: 'none' | 'uploading' | 'done' = 'none';
+        let caption = 'upload';
+        let audience = 'Everyone';
+        let listOpen = false;
+        let dialog = '';
+        let answer: (url: string, body: string) => void = () => undefined;
+        const inspect = async (selector: string): Promise<ElementState | null> => {
+            if (selector.startsWith('[role="dialog"]')) return state(!!dialog && hasText(selector).test(dialog));
+            if (selector === 'input[type="file"]') return state(!url.includes('/login'));
+            if (selector === 'button[data-e2e="post_video_button"]') return state(file !== 'none', { enabled: file === 'done' });
+            if (selector === 'text=/^uploading/i') return state(file === 'uploading');
+            if (selector === 'text=/^uploaded/i') return state(file === 'done');
+            if (selector === '[contenteditable="true"]') return state(true, { text: caption });
+            if (selector.startsWith('button, [role="combobox"]')) return state(true, { text: audience });
+            if (selector.startsWith('[role="option"]')) return state(listOpen && audiences.some((a) => hasText(selector).test(a)));
+            return null;
+        };
+        const click = async ([selector]: string[]): Promise<boolean> => {
+            if (selector!.startsWith('button, [role="combobox"]')) listOpen = true;
+            else if (selector!.startsWith('[role="option"]')) {
+                if (!s.sticky) audience = audiences.find((a) => hasText(selector!).test(a))!;
+                listOpen = false;
+            } else return false;
+            return true;
+        };
+        return {
+            setCookies: async () => undefined,
+            watchJson: async (_matches, _pattern, listener) => void (answer = listener),
+            goto: async (to) => void (url = s.login ? 'https://www.tiktok.com/login?redirect=1' : to),
+            url: () => url,
+            inspect,
+            click,
+            upload: async () => {
+                if (s.upload === 'captcha') dialog = 'Drag the slider to verify to continue';
+                else file = s.upload === 'never' ? 'uploading' : 'done';
+            },
+            editText: async (_selector, text) => void (caption = text),
+            press: async () => undefined,
+            clickStrict: async () => {
+                const mode = s.onPost ?? 'accept';
+                if (mode === 'captcha') dialog = 'Verify to continue';
+                else if (mode === 'warning') dialog = 'Continue to post? Your content may be restricted';
+                else {
+                    posts++;
+                    sent.push({ caption, audience });
+                    if (mode === 'accept') answer('https://www.tiktok.com/tiktok/web/project/post/v1/', JSON.stringify({ status_code: 0, single_post_resp_list: [{ item_id: '7300000000000000001' }] }));
+                    if (mode !== 'silent') url = 'https://www.tiktok.com/tiktokstudio/content';
                 }
-                return route.fulfill({ contentType: 'text/html', body: html(scenario) });
-            }
-            return route.fulfill({ contentType: 'text/html', body: '<body>ok</body>' });
-        });
-        return context;
+                return true;
+            },
+            close: async () => void closed++,
+        } as Partial<ExtensionPage> as ExtensionPage;
     });
 };
 
@@ -89,11 +92,6 @@ const post = async (body: Record<string, unknown> = {}, env: Record<string, stri
 };
 
 describe('pembantu', () => {
-    test('proxy: http dengan sandi, socks tanpa sandi; socks bersandi ditolak', () => {
-        expect(chromiumProxy('http://u:p%40ss@host:8080')).toEqual({ server: 'http://host:8080', username: 'u', password: 'p@ss' });
-        expect(chromiumProxy('socks5h://host:1080')).toEqual({ server: 'socks5://host:1080' });
-        expect(() => chromiumProxy('socks5://u:p@host:1080')).toThrow('SOCKS');
-    });
     test('cookie hanya untuk tiktok.com', () => {
         expect(tiktokCookies('sessionid=a=b; ; rusak')).toEqual([{ name: 'sessionid', value: 'a=b', domain: '.tiktok.com', path: '/', secure: true }]);
     });
@@ -110,7 +108,7 @@ describe('pembantu', () => {
     });
 });
 
-describe.skipIf(!binary)('POST /tiktok/post di Chromium dengan halaman tiruan', () => {
+describe('POST /tiktok/post dengan halaman tiruan', () => {
     const saved = { ...tiktokTimeouts };
     beforeAll(() => {
         video = Buffer.from('bukan video sungguhan, halaman tiruan tidak membacanya');
@@ -118,11 +116,12 @@ describe.skipIf(!binary)('POST /tiktok/post di Chromium dengan halaman tiruan', 
     });
     afterAll(() => {
         Object.assign(tiktokTimeouts, saved);
-        setTiktokLauncher(launchChromium);
+        setTiktokLauncher();
     });
     afterEach(() => {
         sent = [];
         posts = 0;
+        closed = 0;
         resetBrowserPool();
     });
 
@@ -132,6 +131,7 @@ describe.skipIf(!binary)('POST /tiktok/post di Chromium dengan halaman tiruan', 
         expect(json).toEqual({ id: '7300000000000000001', posted: true });
         expect(status).toBe(200);
         expect(posts).toBe(1);
+        expect(closed).toBe(1);
         expect(sent[0]!.audience).toBe('Only you');
         expect(sent[0]!.caption.replace(/\s+/g, ' ').trim()).toBe('Menu sekolah pekan ini. Cek posko #InfoContoh');
     }, 30_000);

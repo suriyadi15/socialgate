@@ -1,12 +1,15 @@
 /**
- * The browser of every feature of the gateway that needs one: today the password logins (X, Instagram, Facebook,
- * Threads). Every browser use goes through `launchPage`, so they all share the same rules:
+ * The browser of every feature of the gateway that needs one: the password logins (X, Instagram, Facebook, Threads)
+ * and posting to TikTok. Two drivers sit behind the same surface, chosen with `BROWSER_DRIVER`:
  *
- * - Posting to TikTok is the one exception: it runs a plain, unmodified Chromium (`platforms/tiktok-post.ts`) and
- *   only shares the profile folders and the pool.
- * - CloakBrowser (a stealth Chromium driven through Playwright). Its binary is downloaded on the first launch, which
- *   needs a license key (`CLOAKBROWSER_LICENSE_KEY`, free ones exist); `CLOAKBROWSER_BINARY_PATH` names a local
- *   binary instead.
+ * - `extension` (default): an ordinary Google Chrome whose tab is driven by the gateway's own extension
+ *   (`chrome/driver.ts`): no remote debugging protocol, synthetic input.
+ * - `cloakbrowser`: CloakBrowser (a stealth Chromium driven through Playwright). Its binary is downloaded on the first
+ *   launch, which needs a license key (`CLOAKBROWSER_LICENSE_KEY`, free ones exist); `CLOAKBROWSER_BINARY_PATH` names
+ *   a local binary instead.
+ *
+ * Posting to TikTok always uses the extension driver. Shared by both:
+ *
  * - Headed whenever a display is there (`DISPLAY`/`WAYLAND_DISPLAY`; the Docker image runs under Xvfb), because
  *   x.com answers headless browsers with 403. `BROWSER_HEADED=1`/`0` forces it.
  * - A throwaway profile per launch: a fresh folder (under `BROWSER_PROFILE_DIR`, else the system temp dir) that is
@@ -24,6 +27,7 @@ import { join } from 'node:path';
 import { launchPersistentContext } from 'cloakbrowser';
 import type { BrowserContext, Page } from 'playwright-core';
 
+import { launchExtension } from './chrome/driver';
 import { HttpError } from './errors';
 
 export type BrowserOptions = { proxy?: string };
@@ -438,11 +442,23 @@ export const resetBrowserPool = (): void => {
     waiting.length = 0;
 };
 
-let launcher: BrowserLauncher = launchCloak;
+/** The driver `BROWSER_DRIVER` asks for. */
+export const driverLauncher = (): BrowserLauncher => {
+    const name = process.env.BROWSER_DRIVER || 'extension';
+    if (name === 'extension') {
+        return launchExtension;
+    }
+    if (name === 'cloakbrowser') {
+        return launchCloak;
+    }
+    throw new HttpError(502, `BROWSER_DRIVER must be "extension" or "cloakbrowser", not "${name.slice(0, 40)}".`);
+};
 
-/** Test hook: replace the browser (a launch is otherwise a real browser session). */
-export const setBrowserLauncher = (next: BrowserLauncher): void => {
-    launcher = next;
+let override: BrowserLauncher | undefined;
+
+/** Test hook: replace the browser (a launch is otherwise a real browser session); no argument puts the drivers back. */
+export const setBrowserLauncher = (next?: BrowserLauncher): void => {
+    override = next;
 };
 
 /** Opens a browser page through the pool: the page's close() frees the slot (a failed launch frees it at once). */
@@ -450,7 +466,7 @@ export const launchPage = async (options: BrowserOptions): Promise<BrowserPage> 
     const release = await acquireBrowserSlot();
     let page: BrowserPage;
     try {
-        page = await launcher(options);
+        page = await (override ?? driverLauncher())(options);
     } catch (error) {
         release();
         throw error;
