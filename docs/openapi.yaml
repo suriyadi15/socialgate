@@ -343,6 +343,9 @@ paths:
         (carousel), or one MP4 (H.264) video optionally followed by one image used as its cover (reel). Reels are processed by
         Instagram asynchronously; the gateway polls for about 90 seconds and then answers 502 if it is
         still processing.
+
+        Instagram can accept a post and silently drop its caption; the 200 answer then carries `captionDropped: true`.
+        The post is live, so do not repeat the call.
       parameters: [{ $ref: '#/components/parameters/GateConfig' }]
       requestBody:
         required: true

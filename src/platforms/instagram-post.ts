@@ -40,7 +40,68 @@ export const instagramMediaId = (target: string): string => {
 export const buildCommentVariables = (mediaId: string, text: string) => ({ data: { comment_text: text, media_id: mediaId } });
 export const buildDeleteCommentVariables = (actor: string, mediaId: string, commentId: string) => ({ input: { actor_id: actor, client_mutation_id: '1', comment_id: commentId, media_id: mediaId } });
 
+/**
+ * Instagram menerima postingan tetapi membuang captionnya bila request unggah dan terbit tidak menyerupai web app:
+ * `x-ig-www-claim` asli, `x-ig-max-touch-points`, tanpa `x-fb-lsd`, dan satu identitas browser yang konsisten di semua
+ * request posting. Belum diketahui header mana yang menentukan, jadi semuanya disamakan.
+ */
+export const instagramBrowserHeaders: Record<string, string> = {
+    'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+    'accept-language': 'en-US,en;q=0.9',
+    'sec-ch-prefers-color-scheme': 'light',
+    'sec-ch-ua': '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
+    'sec-ch-ua-full-version-list': '"Google Chrome";v="159.0.8154.58", "Not/A)Brand";v="8.0.0.0", "Chromium";v="159.0.8154.58"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-model': '""',
+    'sec-ch-ua-platform': '"Linux"',
+    'sec-ch-ua-platform-version': '""',
+};
+
+/** Header request terbit (`configure*`): milik web app, tanpa `x-fb-lsd`. Murni. */
+export const configureHeaders = (t: MetaTokens, claim: string, session: string, extra: Record<string, string> = {}): Record<string, string> => {
+    const { 'x-fb-lsd': _lsd, ...headers } = metaHeaders(instagramSite, t, {
+        ...instagramBrowserHeaders,
+        'x-requested-with': 'XMLHttpRequest',
+        'x-ig-max-touch-points': '0',
+        'x-ig-www-claim': claim,
+        'x-web-session-id': session,
+        ...(t.rev && { 'x-instagram-ajax': t.rev }),
+        ...extra,
+    });
+    return headers;
+};
+
+/** Nilai `x-ig-www-claim` yang diberikan Instagram untuk sesi ini; "0" bila tidak didapat (posting tetap jalan). */
+const fetchClaim = async (t: MetaTokens): Promise<string> => {
+    try {
+        const response = await request(`${instagramSite.base}/api/v1/web/fxcal/ig_sso_users/`, {
+            method: 'POST',
+            mode: 'xhr',
+            retries: 0,
+            timeout: 30,
+            headers: configureHeaders(t, '0', webSessionId()),
+        });
+        return response.headers.get('x-ig-set-www-claim') || '0';
+    } catch {
+        return '0';
+    }
+};
+
 export type InstagramPostInput = { text: string; replyTo?: string; media?: MediaInput[] };
+
+/**
+ * Instagram bisa menerima postingan (200 `ok`) tetapi membuang captionnya. Objek media lengkap (punya `caption_is_edited`)
+ * tanpa `caption.text` berarti dibuang; jawaban ringkas tanpa keduanya tidak disimpulkan apa pun. Murni.
+ */
+export const captionDropped = (media: any, caption: string): boolean => Boolean(caption.trim()) && media !== undefined && ('caption' in media || 'caption_is_edited' in media) && !media.caption?.text;
+
+const published = (media: any, caption: string, path: 'p' | 'reel') => {
+    const dropped = captionDropped(media, caption);
+    if (dropped) {
+        console.warn(`[instagram-post] caption dropped by Instagram (media ${media.id}, review ${String(media.integrity_review_decision ?? '?')})`);
+    }
+    return { id: String(media.id), url: `${instagramSite.base}/${path}/${media.code}/`, ...(dropped && { captionDropped: true }) };
+};
 
 /** Rasio sisi feed yang diterima Instagram (lebar/tinggi): 4:5 sampai 1.91:1. */
 export const feedAspectOk = (width: number, height: number): boolean => {
@@ -89,7 +150,12 @@ export const reelRuploadParams = (uploadId: string, info: { width: number; heigh
 });
 
 export const ruploadHeaders = (uploadId: string, size: number, type: string, params: object, rev: string | undefined, session: string): Record<string, string> => ({
+    ...instagramBrowserHeaders,
     accept: '*/*',
+    'content-type': type,
+    'sec-fetch-dest': 'empty',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-site': 'same-site',
     offset: '0',
     'x-asbd-id': '359341',
     'x-entity-length': String(size),
@@ -165,7 +231,7 @@ const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Ui
         mode: 'xhr',
         retries: 0,
         timeout: 60,
-        headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
+        headers: configureHeaders(tokens, await fetchClaim(tokens), session),
         body: buildConfigureForm(uploadId, caption, tokens),
     });
     const answer = await response.text();
@@ -174,7 +240,7 @@ const postPhoto = async (tokens: MetaTokens, caption: string, media: { bytes: Ui
     if (!response.ok || !mediaOut?.id) {
         throw diagnosed(mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'configure failed')), response, answer, igSecrets(tokens));
     }
-    return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
+    return published(mediaOut, caption, 'p');
 };
 
 /** Body JSON `configure_sidecar` (carousel): `jazoest` dan `fb_dtsg` ikut di dalam JSON. */
@@ -203,7 +269,7 @@ const postCarousel = async (tokens: MetaTokens, caption: string, items: Array<{ 
         mode: 'xhr',
         retries: 0,
         timeout: 60,
-        headers: metaHeaders(instagramSite, tokens, { 'content-type': 'application/json', 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
+        headers: configureHeaders(tokens, await fetchClaim(tokens), session, { 'content-type': 'application/json' }),
         body: buildSidecarBody(uploadIds, caption, tokens, String(Date.now())),
     });
     const answer = await response.text();
@@ -212,7 +278,7 @@ const postCarousel = async (tokens: MetaTokens, caption: string, items: Array<{ 
     if (!response.ok || !mediaOut?.id) {
         throw diagnosed(mapMetaError(instagramSite, response.status, String(body?.message ?? body?.feedback_message ?? 'carousel configure failed')), response, answer, igSecrets(tokens));
     }
-    return { id: String(mediaOut.id), url: `${instagramSite.base}/p/${mediaOut.code}/` };
+    return published(mediaOut, caption, 'p');
 };
 
 const ruploadTo = async (url: string, tokens: MetaTokens, headers: Record<string, string>, body: Uint8Array, what: string) => {
@@ -249,6 +315,7 @@ const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uin
         }
         await beforeCreate('Instagram', () => ruploadTo(`https://i.instagram.com/rupload_igphoto/fb_uploader_${uploadId}`, tokens, ruploadHeaders(uploadId, cover.bytes.length, cover.type, photoRuploadParams(uploadId, dims, 2), tokens.rev, session), cover.bytes, 'cover'));
     }
+    const claim = await fetchClaim(tokens);
     for (let attempt = 0; attempt < 30; attempt++) {
         // eslint-disable-next-line no-await-in-loop
         const response = await request(`${instagramSite.base}/api/v1/media/configure_to_clips/`, {
@@ -256,7 +323,7 @@ const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uin
             mode: 'xhr',
             retries: 0,
             timeout: 60,
-            headers: metaHeaders(instagramSite, tokens, { 'x-requested-with': 'XMLHttpRequest', 'x-ig-www-claim': '0', 'x-ig-d': 'www', 'x-fb-qpl-active-flows': '379199405', 'x-web-session-id': session, ...(tokens.rev && { 'x-instagram-ajax': tokens.rev }) }),
+            headers: configureHeaders(tokens, claim, session, { 'x-ig-d': 'www', 'x-fb-qpl-active-flows': '379199405' }),
             body: buildClipsForm(uploadId, caption, tokens),
         }).catch((error: unknown) => {
             if (attempt > 0 && error instanceof HttpError) {
@@ -269,7 +336,7 @@ const postReel = async (tokens: MetaTokens, caption: string, video: { bytes: Uin
         const body = parseLoose(answer);
         const media = body?.payload?.media ?? body?.media;
         if (media?.id) {
-            return { id: String(media.id), url: `${instagramSite.base}/reel/${media.code}/` };
+            return published(media, caption, 'reel');
         }
         if (body?.payload?.statusCode !== 202) {
             throw diagnosed(mapMetaError(instagramSite, response.status, String(body?.message ?? body?.payload?.message ?? 'reel configure failed')), response, answer, igSecrets(tokens));
@@ -306,7 +373,7 @@ export const postInstagram = async (input: InstagramPostInput) => {
     if (videos.length === 0 && loaded.length > 10) {
         throw badRequest('A carousel holds at most 10 images.');
     }
-    const tokens = await beforeCreate('Instagram', () => openMeta(instagramSite, requireMetaCookie(instagramSite)));
+    const tokens = await beforeCreate('Instagram', () => openMeta(instagramSite, requireMetaCookie(instagramSite), instagramBrowserHeaders));
     if (videos.length === 1) {
         return postReel(tokens, input.text, loaded[0], loaded[1]);
     }

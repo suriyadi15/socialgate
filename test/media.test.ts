@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { imageSize } from '../src/platforms/image-size';
-import { buildClipsForm, buildConfigureForm, buildSidecarBody, feedAspectOk, photoRuploadParams, reelRuploadParams, ruploadHeaders } from '../src/platforms/instagram-post';
+import { buildClipsForm, buildConfigureForm, buildSidecarBody, captionDropped, feedAspectOk, photoRuploadParams, reelRuploadParams, ruploadHeaders } from '../src/platforms/instagram-post';
 import { jazoestOf } from '../src/platforms/meta-web';
 import { mp4Info } from '../src/platforms/mp4-info';
 
@@ -98,5 +98,17 @@ describe('instagram builders', () => {
         expect(c.get('signed_body')).toStartWith('SIGNATURE.{');
         expect(JSON.parse(c.get('signed_body')!.slice('SIGNATURE.'.length))).toMatchObject({ caption: 'hai', upload_id: '7', disable_oa_reuse: false });
         expect(c.get('qpl_active_flow_ids')).toBe('379199405');
+    });
+});
+
+describe('caption yang dibuang Instagram', () => {
+    test('media lengkap tanpa caption dianggap dibuang', () => {
+        expect(captionDropped({ id: '1', caption_is_edited: false }, 'halo')).toBe(true);
+        expect(captionDropped({ id: '1', caption: null }, 'halo')).toBe(true);
+    });
+    test('caption ada, teks kosong, atau jawaban ringkas tidak dianggap dibuang', () => {
+        expect(captionDropped({ id: '1', caption: { text: 'halo' }, caption_is_edited: false }, 'halo')).toBe(false);
+        expect(captionDropped({ id: '1', caption_is_edited: false }, '  ')).toBe(false);
+        expect(captionDropped({ id: '1', code: 'x' }, 'halo')).toBe(false);
     });
 });

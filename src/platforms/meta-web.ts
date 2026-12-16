@@ -46,8 +46,8 @@ export const requireMetaCookie = (site: MetaSite): string => {
 };
 
 /** Muat beranda: csrftoken, lsd, fb_dtsg, id aktor. Cookie yang diperbarui dicatat ke X-Gate-Session. */
-export const openMeta = async (site: MetaSite, cookie: string): Promise<MetaTokens> => {
-    const response = await request(`${site.base}/`, { headers: { cookie } });
+export const openMeta = async (site: MetaSite, cookie: string, headers: Record<string, string> = {}): Promise<MetaTokens> => {
+    const response = await request(`${site.base}/`, { headers: { ...headers, cookie } });
     const path = new URL(response.url || site.base).pathname;
     if (response.status === 401 || response.status === 403 || /^\/(accounts\/login|login|checkpoint)/.test(path)) {
         throw needsCredential(`${site.label} refused ${site.cookieName}, it is expired or blocked.`);
