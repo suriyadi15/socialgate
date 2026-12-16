@@ -372,6 +372,8 @@ curl -X POST http://localhost:3000/facebook/post \
 
 `text` is the caption (up to 2200 characters). Reels are processed asynchronously by Instagram: the gateway repeats the final `configure_to_clips` call until Instagram stops answering `202`, up to about 90 seconds; if it still has not finished it answers `502` and the reel may appear later, so check the profile before retrying.
 
+Instagram can accept a post (200) and silently drop its caption. The gateway therefore sends photo, carousel and reel posts with the headers of the web app (one browser identity and a real `x-ig-www-claim`); which of them matters is not known, so keep them together. When the answer carries the media object without a caption, the response adds `"captionDropped": true`: the post is live, so do not retry it (that would publish a duplicate); check the account and add the caption by hand.
+
 ```bash
 curl -X POST http://localhost:3000/instagram/post \
   -H 'Authorization: Bearer change-me' -H 'Content-Type: application/json' \
