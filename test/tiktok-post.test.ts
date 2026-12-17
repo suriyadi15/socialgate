@@ -185,15 +185,23 @@ describe('GET /tiktok/session', () => {
     afterEach(() => {
         globalThis.fetch = real;
     });
-    const session = async (status: number, body: string) => {
+    const sessionReply = async (status: number, body: string) => {
         globalThis.fetch = (async () => new Response(body, { status })) as unknown as typeof fetch;
-        return (await app.request('/tiktok/session', { headers: { authorization: 'Bearer k', 'x-gate-config': '{"TIKTOK_COOKIE":"sessionid=fake"}' } })).status;
+        return app.request('/tiktok/session', { headers: { authorization: 'Bearer k', 'x-gate-config': '{"TIKTOK_COOKIE":"sessionid=fake"}' } });
     };
+    const session = async (status: number, body: string) => (await sessionReply(status, body)).status;
 
     test('hidup hanya bila TikTok menyebut akunnya; mati hanya bila TikTok sendiri bilang begitu', async () => {
         expect(await session(200, '{"data":{"user_id_str":"7","username":"a"},"message":"success"}')).toBe(200);
         // jawaban asli TikTok untuk cookie yang sudah keluar
         expect(await session(200, '{"data":{"error_code":13,"name":"session_expired"},"message":"error"}')).toBe(503);
         expect(await session(200, '<html>please verify</html>')).toBe(502);
+    });
+
+    test('avatar_url ikut dari jawaban yang sama bila https; selain itu dilepas', async () => {
+        const withAvatar = await sessionReply(200, '{"data":{"user_id_str":"7","username":"a","avatar_url":"https://p16.example/a.jpeg"}}');
+        expect(await withAvatar.json()).toEqual({ account: { id: '7', username: 'a', avatar_url: 'https://p16.example/a.jpeg' } });
+        const without = await sessionReply(200, '{"data":{"user_id_str":"7","username":"a","avatar_url":"javascript:1"}}');
+        expect(await without.json()).toEqual({ account: { id: '7', username: 'a' } });
     });
 });

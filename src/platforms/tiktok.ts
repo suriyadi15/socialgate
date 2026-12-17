@@ -11,7 +11,7 @@ import { escapeHtml } from '../html';
 import { getJson, getText, request } from '../http';
 import type { PostDetail } from '../post';
 import { toNumber } from '../post';
-import { compactProfile, followersOf, type Profile } from '../profile';
+import { avatarUrlOf, compactProfile, followersOf, type Profile } from '../profile';
 
 const baseUrl = 'https://www.tiktok.com';
 
@@ -59,6 +59,7 @@ export const profileOf = (userInfo: any): Profile =>
         name: userInfo?.nickname,
         followers: followersOf(userInfo?.followerCount),
         verified: typeof userInfo?.verified === 'boolean' ? userInfo.verified : undefined,
+        avatar_url: avatarUrlOf(userInfo?.avatarLarger) ?? avatarUrlOf(userInfo?.avatarMedium) ?? avatarUrlOf(userInfo?.avatarThumb),
     });
 
 /** Public profile of a user (from the embed page, the same one the feed reads; cached with it). */
@@ -197,7 +198,8 @@ export const getTiktokSession = async () => {
         }
         throw new HttpError(502, `TikTok did not answer the session check (HTTP ${response.status}), the session was not verified.`);
     }
-    return { account: { id: String(id), username: body.data.username as string | undefined } };
+    // The same answer carries the picture of the account (`avatar_url`): no request of its own. Left out when it is not there.
+    return { account: { id: String(id), username: body.data.username as string | undefined, avatar_url: avatarUrlOf(body.data.avatar_url) } };
 };
 
 /** Id of a video from an id or a tiktok.com URL (`/@user/video/<id>`). Short links (vm.tiktok.com) are not followed. */

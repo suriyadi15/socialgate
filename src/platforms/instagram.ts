@@ -35,7 +35,7 @@ type User = {
     hd_profile_pic_url_info?: { url: string };
 };
 
-import { compactProfile, followersOf, type Profile } from '../profile';
+import { avatarUrlOf, compactProfile, followersOf, type Profile } from '../profile';
 
 const csrfOf = async (jar: CookieJar) => (await jar.getCookieString(baseUrl)).match(/csrftoken=([^;]+)/)?.[1];
 
@@ -126,6 +126,7 @@ export const profileOf = (html: string, username: string): Profile => {
         name: guest?.full_name,
         followers: followersOf(guest?.follower_count ?? (edge === undefined ? undefined : Number(edge))),
         verified: typeof guest?.is_verified === 'boolean' ? guest.is_verified : undefined,
+        avatar_url: avatarUrlOf(guest?.hd_profile_pic_url_info?.url ?? guest?.profile_pic_url),
     });
 };
 

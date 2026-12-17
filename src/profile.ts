@@ -8,6 +8,24 @@ export type Profile = {
     name?: string;
     followers?: number;
     verified?: boolean;
+    /** The platform's own link to the profile picture (a CDN address). Left out when the platform does not give one. */
+    avatar_url?: string;
+};
+
+/**
+ * A profile picture link worth handing on: a plain `https` address without credentials, at most 2048 characters.
+ * Anything else (a data URI, a relative path, a placeholder object) is left out, never guessed.
+ */
+export const avatarUrlOf = (value: unknown): string | undefined => {
+    if (typeof value !== 'string' || value.length === 0 || value.length > 2048) {
+        return undefined;
+    }
+    try {
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.username && !url.password && url.hostname ? url.toString() : undefined;
+    } catch {
+        return undefined;
+    }
 };
 
 /** Drops the keys without a value, so the answer only holds what the platform gave. */

@@ -795,7 +795,15 @@ components:
             properties:
               account:
                 type: object
-                properties: { id: { type: string }, username: { type: string }, name: { type: string } }
+                properties:
+                  id: { type: string }
+                  username: { type: string }
+                  name: { type: string }
+                  avatar_url:
+                    type: string
+                    description: |
+                      The platform's own link to the profile picture, only when the check already read it (X, TikTok).
+                      Left out otherwise (Instagram, Threads, Facebook). A CDN address: fetch it once, do not hand it to a browser.
     Error:
       description: |
         400 bad input or invisible target, 401 wrong access key, 404 target not found, 409 duplicate,

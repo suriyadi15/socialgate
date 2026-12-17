@@ -7,7 +7,7 @@ import { type Feed, type Item, numberOf, type SocialMeta } from '../feed';
 import { escapeHtml, img, textToHtml, video } from '../html';
 import { getText, request } from '../http';
 import type { PostDetail, PostMedia } from '../post';
-import { compactProfile, followersOf, type Profile } from '../profile';
+import { avatarUrlOf, compactProfile, followersOf, type Profile } from '../profile';
 import { parseDate } from '../time';
 import { idToShortcode } from './shortcode';
 import { threadsTargetId } from './threads-post';
@@ -154,6 +154,7 @@ export const profileOf = (profile: Post | undefined, user: string): Profile =>
         name: profile?.full_name,
         followers: followersOf(profile?.follower_count),
         verified: typeof profile?.is_verified === 'boolean' ? profile.is_verified : undefined,
+        avatar_url: avatarUrlOf(profile?.profile_pic_url),
     });
 
 export const getProfile = async (rawUser: string): Promise<Profile> => {
