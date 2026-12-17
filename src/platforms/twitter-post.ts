@@ -4,6 +4,7 @@ import { getEnv, recordSession } from '../context';
 import { badRequest, HttpError, needsCredential, notFound } from '../errors';
 import { request } from '../http';
 import { beforeCreate, diagnosed, secretsOf } from '../publish';
+import { avatarUrlOf } from '../profile';
 import { apiUrl, bearerToken, cookieString, getCookies, getQueryIds, getTransactionId, renewCsrf, requireCredential, twitterGet } from './twitter';
 
 const uploadUrl = 'https://upload.x.com/i/media/upload.json';
@@ -464,7 +465,16 @@ export const getMe = async (refreshCookies = false, username?: string) => {
     if (!user?.rest_id) {
         throw needsCredential('Twitter did not return the account of the credential.');
     }
-    return { id: user.rest_id as string, username: (user.core?.screen_name ?? user.legacy?.screen_name) as string | undefined, name: (user.core?.name ?? user.legacy?.name) as string | undefined };
+    return { id: user.rest_id as string, username: (user.core?.screen_name ?? user.legacy?.screen_name) as string | undefined, name: (user.core?.name ?? user.legacy?.name) as string | undefined, avatar_url: avatarOf(user) };
+};
+
+/**
+ * The profile picture link in the user object the check already read (no request of its own). X serves the 48 px
+ * `_normal` size by default; `_400x400` is the documented size for a display picture. Left out when X gives none.
+ */
+export const avatarOf = (user: any): string | undefined => {
+    const url = avatarUrlOf(user?.avatar?.image_url ?? user?.legacy?.profile_image_url_https);
+    return url?.replace(/_normal(\.\w+)$/, '_400x400$1');
 };
 
 /** Health of the credential: the account it belongs to, checked live. 503 = expired/locked, 429 = limited. */

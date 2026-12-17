@@ -6,7 +6,8 @@ import { profileOf as instagramProfile } from '../src/platforms/instagram';
 import { profileOf as threadsProfile } from '../src/platforms/threads';
 import { profileOf as tiktokProfile } from '../src/platforms/tiktok';
 import { channelProfile, getChannelProfile } from '../src/platforms/youtube-api';
-import { compactProfile, followersOf } from '../src/profile';
+import { avatarOf } from '../src/platforms/twitter-post';
+import { avatarUrlOf, compactProfile, followersOf } from '../src/profile';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -65,5 +66,43 @@ describe('profile', () => {
         }
         const noKey = await app.request('/youtube/profile/abcdef', { headers: { authorization: 'Bearer secret' } });
         expect(noKey.status).toBe(503);
+    });
+});
+
+describe('avatar_url', () => {
+    test('avatarUrlOf: hanya https tanpa kredensial dan tidak panjang', () => {
+        expect(avatarUrlOf('https://cdn.example/a.jpg?x=1')).toBe('https://cdn.example/a.jpg?x=1');
+        expect(avatarUrlOf('http://cdn.example/a.jpg')).toBeUndefined();
+        expect(avatarUrlOf('https://u:p@cdn.example/a.jpg')).toBeUndefined();
+        expect(avatarUrlOf('data:image/png;base64,AAAA')).toBeUndefined();
+        expect(avatarUrlOf('/a.jpg')).toBeUndefined();
+        expect(avatarUrlOf(`https://cdn.example/${'a'.repeat(2100)}`)).toBeUndefined();
+        expect(avatarUrlOf({ url: 'https://cdn.example/a.jpg' })).toBeUndefined();
+        expect(avatarUrlOf(undefined)).toBeUndefined();
+    });
+
+    test('threads: dari profile_pic_url, hilang bila tak ada', () => {
+        expect(threadsProfile({ username: 'ani', biography: 'x', profile_pic_url: 'https://cdn.example/t.jpg' }, 'ani').avatar_url).toBe('https://cdn.example/t.jpg');
+        expect('avatar_url' in threadsProfile({ username: 'ani', biography: 'x' }, 'ani')).toBe(false);
+    });
+
+    test('tiktok: avatarLarger lebih dulu, lalu medium, lalu thumb', () => {
+        expect(tiktokProfile({ uniqueId: 'b', avatarLarger: 'https://cdn.example/l.jpg', avatarThumb: 'https://cdn.example/s.jpg' }).avatar_url).toBe('https://cdn.example/l.jpg');
+        expect(tiktokProfile({ uniqueId: 'b', avatarThumb: 'https://cdn.example/s.jpg' }).avatar_url).toBe('https://cdn.example/s.jpg');
+        expect('avatar_url' in tiktokProfile({ uniqueId: 'b' })).toBe(false);
+    });
+
+    test('instagram: gambar HD lebih dulu; tanpa gambar tidak ada field', () => {
+        const guest = (user: object) => `<script data-sjs>${JSON.stringify({ xig_user_by_username: user })}</script>`;
+        expect(instagramProfile(guest({ id: '9', username: 'c', full_name: 'C', profile_pic_url: 'https://cdn.example/s.jpg', hd_profile_pic_url_info: { url: 'https://cdn.example/h.jpg' } }), 'c').avatar_url).toBe('https://cdn.example/h.jpg');
+        expect(instagramProfile(guest({ id: '9', username: 'c', full_name: 'C', profile_pic_url: 'https://cdn.example/s.jpg' }), 'c').avatar_url).toBe('https://cdn.example/s.jpg');
+        expect('avatar_url' in instagramProfile('<html>"profile_id":"42"</html>', 'dedi')).toBe(false);
+    });
+
+    test('x: ukuran 400x400 dari avatar.image_url atau legacy; tanpa gambar = tidak ada', () => {
+        expect(avatarOf({ avatar: { image_url: 'https://pbs.twimg.com/profile_images/1/a_normal.jpg' } })).toBe('https://pbs.twimg.com/profile_images/1/a_400x400.jpg');
+        expect(avatarOf({ legacy: { profile_image_url_https: 'https://pbs.twimg.com/profile_images/1/b_normal.png' } })).toBe('https://pbs.twimg.com/profile_images/1/b_400x400.png');
+        expect(avatarOf({ avatar: { image_url: 'https://pbs.twimg.com/profile_images/1/c.jpg' } })).toBe('https://pbs.twimg.com/profile_images/1/c.jpg');
+        expect(avatarOf({ core: { screen_name: 'x' } })).toBeUndefined();
     });
 });
